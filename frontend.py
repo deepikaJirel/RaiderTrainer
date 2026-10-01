@@ -4,6 +4,7 @@ from pathlib import Path
 from datetime import datetime
 import random
 import string
+import json
 import re
 
 
@@ -52,27 +53,33 @@ class RaiderTrainerApp(ctk.CTk):
         # Used to stop old timers when switching screens
         self.screen_token = 0
 
+        self.users_file = (
+            Path(__file__).resolve().parent
+            / "data"
+            / "users.json"
+        )
+
         # -------------------------------------------------
         # TEMPORARY USERS
         # Backend/database can replace this later
         # -------------------------------------------------
+        self.users = self.load_users()
+        # self.users = {
 
-        self.users = {
+        #     "adminone": {
+        #         "password": "Admin123!xyz",
+        #         "role": "admin",
+        #         "locked": False,
+        #         "attempts": 0
+        #     },
 
-            "adminone": {
-                "password": "Admin123!xyz",
-                "role": "admin",
-                "locked": False,
-                "attempts": 0
-            },
-
-            "dipikaaa": {
-                "password": "Train123!abc",
-                "role": "user",
-                "locked": False,
-                "attempts": 0
-            }
-        }
+        #     "dipikaaa": {
+        #         "password": "Train123!abc",
+        #         "role": "user",
+        #         "locked": False,
+        #         "attempts": 0
+        #     }
+        # }
 
         self.history = []
 
@@ -86,6 +93,14 @@ class RaiderTrainerApp(ctk.CTk):
     # =====================================================
     # GENERAL FUNCTIONS
     # =====================================================
+
+    def load_users(self):
+        with open(self.users_file, "r") as file:
+            return json.load(file)
+
+    def save_users(self):
+        with open(self.users_file, "w") as file:
+            json.dump(self.users, file, indent=4)
 
     def clear_screen(self):
 
@@ -573,12 +588,15 @@ class RaiderTrainerApp(ctk.CTk):
                 if user["attempts"] >= 3:
 
                     user["locked"] = True
+                    self.save_users()
 
                     self.login_message.configure(
                         text="Account locked after 3 failed attempts."
                     )
 
                 else:
+
+                    self.save_users()
 
                     self.login_message.configure(
                         text=(
@@ -597,6 +615,7 @@ class RaiderTrainerApp(ctk.CTk):
 
 
         user["attempts"] = 0
+        self.save_users()
 
         self.current_user = username
 
@@ -844,6 +863,7 @@ class RaiderTrainerApp(ctk.CTk):
             "attempts": 0
         }
 
+        self.save_users()
 
         self.current_user = username
 
@@ -2769,7 +2789,7 @@ class RaiderTrainerApp(ctk.CTk):
             username
         ]["attempts"] = 0
 
-
+        self.save_users()
         self.admin_message.configure(
 
             text=(
@@ -2852,6 +2872,10 @@ class RaiderTrainerApp(ctk.CTk):
             username
         ]["password"] = password
 
+        self.users[username]["locked"] = False
+        self.users[username]["attempts"] = 0
+
+        self.save_users()
 
         self.admin_message.configure(
 

@@ -1,0 +1,20 @@
+{
+    "adminone": {
+        "password": "Admin123!xyz",
+        "role": "admin",
+        "locked": false,
+        "attempts": 0
+    },
+    "dipikaaa": {
+        "password": "Train123!abc",
+        "role": "user",
+        "locked": false,
+        "attempts": 0
+    },
+    "testuser": {
+        "password": "DmJ%Jw18w9eN",
+        "role": "user",
+        "locked": false,
+        "attempts": 0
+    }
+}
