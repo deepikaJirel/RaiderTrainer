@@ -1,4 +1,6 @@
 import customtkinter as ctk
+import cv2
+import easyocr
 from PIL import Image
 from pathlib import Path
 from datetime import datetime
@@ -85,6 +87,9 @@ class RaiderTrainerApp(ctk.CTk):
 
         self.workout = {}
 
+        self.ocr_reader = easyocr.Reader(['en'])
+        self.camera_feed = None
+
         self.logo = self.load_logo()
 
         self.show_welcome()
@@ -101,6 +106,146 @@ class RaiderTrainerApp(ctk.CTk):
     def save_users(self):
         with open(self.users_file, "w") as file:
             json.dump(self.users, file, indent=4)
+
+    def extract_weight(self, text):
+
+        text = text.strip()
+
+        match = re.fullmatch(
+            r"(\d+)\s*(LB|LBS)",
+            text,
+            re.IGNORECASE
+            )
+
+        if match:
+
+            weight = int(match.group(1))
+
+            return weight
+
+        return None
+
+    def scanWeight(self):
+
+        cameraFeed = cv2.VideoCapture(0)
+
+        if not cameraFeed.isOpened():
+
+            self.setup_message.configure(
+                text="Could not open camera."
+            )
+
+            return
+
+
+        print("Camera opened. Press S to scan.")
+
+
+        while cameraFeed.isOpened():
+
+            cameraStatus, cameraFrame = cameraFeed.read()
+
+            if not cameraStatus:
+
+                print("Could not get camera frame")
+                break
+
+            cv2.imshow(
+                "Dumbbell Weight Scanner",
+                cameraFrame
+            )
+
+            key = cv2.waitKey(1) & 0xFF
+
+            # Press S to scan
+            if key == ord("s"):
+
+                print("Scanning...")
+
+                textResults = self.ocr_reader.readtext(
+                    cameraFrame
+                )
+
+                if len(textResults) == 0:
+
+                    print("No text detected")
+
+                    self.setup_message.configure(
+                        text="No text detected."
+                    )
+
+                else:
+
+                    foundWeight = False
+
+                    for detection in textResults:
+
+                        detectedText = detection[1]
+                        confidence = detection[2]
+
+                        print(
+                            "Text:",
+                            detectedText
+                        )
+
+                        print(
+                            "Confidence:",
+                            confidence
+                        )
+
+                        weight = self.extract_weight(
+                            detectedText
+                        )
+
+                        if weight is not None:
+
+                            print("-------------------------")
+
+                            print(
+                                "VALID WEIGHT:",
+                                weight,
+                                "lb"
+                            )
+
+                            print("-------------------------")
+
+                            foundWeight = True
+
+                            # Save detected weight
+                            self.detected_weight = (
+                                f"{weight} lb"
+                            )
+
+                            # Update GUI
+                            self.weight_label.configure(
+                                text=self.detected_weight,
+                                text_color=SUCCESS
+                            )
+
+                            self.setup_message.configure(
+                                text="Weight detected successfully.",
+                                text_color=SUCCESS
+                            )
+
+                            break
+
+                    if foundWeight:
+                        break
+
+                    print("No valid weight found.")
+                    self.setup_message.configure(
+                        text="No valid weight found."
+                    )
+
+            # Press Q to quit
+            elif key == ord("q"):
+
+                print("Closing camera...")
+                break
+
+
+        cameraFeed.release()
+        cv2.destroyAllWindows()
 
     def clear_screen(self):
 
@@ -1280,34 +1425,48 @@ class RaiderTrainerApp(ctk.CTk):
 
             setup_card,
 
-            text="Detected Weight (Demo)",
+            text="Detected Weight",
 
             text_color=GRAY
 
         ).pack()
 
+        self.detected_weight = None
 
-        self.weight_menu = ctk.CTkOptionMenu(
+
+        self.weight_label = ctk.CTkLabel(
 
             setup_card,
 
-            values=[
-                "5 lb",
-                "10 lb",
-                "15 lb"
-            ],
+            text="No weight Detected",
 
             width=320,
+            height=45,
 
             fg_color=CARD_LIGHT,
 
-            button_color=GREEN
+            corner_radius=10,
+
+            text_color=GRAY,
+
+            font=("Arial", 14, "bold")
         )
 
-        self.weight_menu.set("10 lb")
+        self.weight_label.pack(
+        pady=(5, 10)
+        )
 
-        self.weight_menu.pack(
-            pady=(5, 15)
+        self.button(
+
+            setup_card,
+
+            "SCAN DUMBBELL WEIGHT",
+
+            self.scanWeight,
+
+            width=320
+        ).pack(
+            pady=(0,20)
         )
 
 
@@ -1424,60 +1583,44 @@ class RaiderTrainerApp(ctk.CTk):
                 self.sets.get()
             )
 
-
             if reps < 1:
-
                 raise ValueError
-
 
             if rest < 1:
-
                 raise ValueError
-
 
             if sets < 1:
-
                 raise ValueError
 
-
         except ValueError:
-
             self.setup_message.configure(
-                text="Please enter valid workout numbers."
+                text="Please enter valid workout numbers.",
+                text_color=RED
             )
-
             return
 
+        if self.detected_weight is None:
+            self.setup_message.configure(
+                text="Please scan the dumbbell weight.",
+                text_color=RED
+            )
+            return
 
         self.workout = {
-
             "exercise": exercise,
-
-            "weight": self.weight_menu.get(),
-
+            "weight": self.detected_weight,
             "reps": reps,
-
             "rest": rest,
-
             "sets": sets,
-
             "current_rep": 0,
-
             "current_set": 1,
-
             "correct": 0,
-
             "intermediate": 0,
-
             "wrong": 0,
-
             "set_correct": 0,
-
             "set_intermediate": 0,
-
             "set_wrong": 0
         }
-
 
         self.show_correct_form()
 
