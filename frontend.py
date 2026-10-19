@@ -1,7 +1,11 @@
 import customtkinter as ctk
+import math
+import time
+from matplotlib.pylab import angle
+from ultralytics import YOLO
 import cv2
 import easyocr
-from PIL import Image
+from PIL import Image, ImageTk
 from pathlib import Path
 from datetime import datetime
 import random
@@ -51,6 +55,12 @@ class RaiderTrainerApp(ctk.CTk):
         self.configure(fg_color=BG)
 
         self.current_user = None
+        self.pose_model = None
+        self.pose_state = "down"
+        self.lowest_left_angle = 180
+        self.lowest_right_angle = 180
+        self.tracking_start_time = 0
+        self.pose_tracking_active = False
 
         # Used to stop old timers when switching screens
         self.screen_token = 0
@@ -247,7 +257,206 @@ class RaiderTrainerApp(ctk.CTk):
         cameraFeed.release()
         cv2.destroyAllWindows()
 
+    def calculate_angle(self, point1, point2, point3):
+        x1, y1 = point1
+        x2, y2 = point2
+        x3, y3 = point3
+
+        angle = math.degrees(
+            math.atan2(y3 - y2, x3 - x2)
+            - math.atan2(y1 - y2, x1 - x2)
+        )
+
+        angle = abs(angle)
+
+        if angle > 180:
+            angle = 360 - angle
+
+        return angle
+
+
+    def start_pose_tracking(self):
+        if self.workout["exercise"] != "Bicep Curl":
+            self.form_status.configure(
+                text="POSE TRACKING NOT CONFIGURED",
+                text_color=ORANGE
+            )
+            return
+
+        try:
+            if self.pose_model is None:
+                self.pose_model = YOLO("yolov8n-pose.pt")
+
+            self.camera_feed = cv2.VideoCapture(0)
+
+            if not self.camera_feed.isOpened():
+                self.camera_feed.release()
+                self.camera_feed = None
+
+                self.form_status.configure(
+                    text="CAMERA NOT AVAILABLE",
+                    text_color=RED
+                )
+                return
+            
+            self.camera_feed.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+            self.camera_feed.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+
+
+            self.pose_state = "down"
+            self.lowest_left_angle = 180
+            self.lowest_right_angle = 180
+            self.tracking_start_time = time.time()
+            self.pose_tracking_active = True
+
+            self.form_status.configure(
+                text="GET READY",
+                text_color=ORANGE
+            )
+
+            self.update_pose_tracking()
+
+        except Exception as error:
+            print("Pose tracking error:", error)
+
+            self.form_status.configure(
+                text="COULD NOT START TRACKING",
+                text_color=RED
+            )
+
+    def stop_pose_tracking(self):
+        self.pose_tracking_active = False
+
+        if self.camera_feed is not None:
+            self.camera_feed.release()
+            self.camera_feed = None
+
+    def update_pose_tracking(self):
+
+        if not self.pose_tracking_active:
+            return
+
+        if self.camera_feed is None or not self.camera_feed.isOpened():
+            return
+
+        success, frame = self.camera_feed.read()
+
+        if not success:
+            self.stop_pose_tracking()
+            return
+
+        # Run YOLO pose detection
+        results = self.pose_model(frame, verbose=False)
+
+        if results and results[0].keypoints is not None:
+            keypoints = results[0].keypoints.xy
+
+            if keypoints.shape[0] > 0:
+                points = keypoints[0].cpu().numpy()
+
+                # COCO keypoint indexes
+                left_shoulder = points[5]
+                left_elbow = points[7]
+                left_wrist = points[9]
+
+                right_shoulder = points[6]
+                right_elbow = points[8]
+                right_wrist = points[10]
+
+                # Ignore frames where required joints are not detected
+                required = points[[5, 6, 7, 8, 9, 10]]
+
+                if (required > 0).all():
+                    left_angle = self.calculate_angle(
+                        left_shoulder, left_elbow, left_wrist
+                    )
+
+                    right_angle = self.calculate_angle(
+                        right_shoulder, right_elbow, right_wrist
+                    )
+
+                    self.count_pose_rep(left_angle, right_angle)
+                    if not self.pose_tracking_active:
+                        return
+
+            frame = results[0].plot()
+
+        # Show the camera inside the existing GUI
+        frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        image = Image.fromarray(frame)
+        # image.thumbnail((650, 450))
+
+        photo = ctk.CTkImage(
+            light_image=image,
+            dark_image=image,
+            size=image.size
+        )
+
+        # photo = ImageTk.PhotoImage(image=image)
+
+        if self.camera_label is None:
+            print("DEBUG: camera_label is None")
+            print("DEBUG: tracking active =", self.pose_tracking_active)
+            return
+
+        self.camera_label.configure(image=photo, text="")
+        self.camera_label.image = photo
+
+        # Schedule the next frame without creating another loop
+        if self.pose_tracking_active:
+            self.after(10, self.update_pose_tracking)
+
+    def count_pose_rep(self, left_angle, right_angle):
+    # Five-second preparation period
+        if time.time() - self.tracking_start_time < 5:
+            self.form_status.configure(
+                text="GET READY",
+                text_color=ORANGE
+            )
+            return
+
+        if self.pose_state == "down":
+            if left_angle < 140 and right_angle < 140:
+                self.pose_state = "up"
+                self.lowest_left_angle = left_angle
+                self.lowest_right_angle = right_angle
+
+        elif self.pose_state == "up":
+            self.lowest_left_angle = min(
+                self.lowest_left_angle, left_angle
+            )
+            self.lowest_right_angle = min(
+                self.lowest_right_angle, right_angle
+            )
+
+            if left_angle > 150 and right_angle > 150:
+                if (
+                    self.lowest_left_angle <= 30
+                    and self.lowest_right_angle <= 30
+                ):
+                    status = "correct"
+
+                elif (
+                    self.lowest_left_angle <= 50
+                    and self.lowest_right_angle <= 50
+                ):
+                    status = "intermediate"
+
+                else:
+                    status = "wrong"
+
+                self.pose_state = "down"
+
+                self.lowest_left_angle = 180
+                self.lowest_right_angle = 180
+
+                # Reuse your existing rep and set logic
+                self.rep_completed(status)
+
     def clear_screen(self):
+
+        self.stop_pose_tracking()
+
 
         self.screen_token += 1
 
@@ -260,7 +469,7 @@ class RaiderTrainerApp(ctk.CTk):
         logo_path = (
     Path(__file__).resolve().parent
     / "assets"
-    / "raider_trainer_logo.jpg"
+    / "raider_trainer_logo.png"
         )
 
         if logo_path.exists():
@@ -1402,7 +1611,7 @@ class RaiderTrainerApp(ctk.CTk):
             text_color=WHITE
 
         ).pack(
-            pady=(35, 5)
+            pady=(15, 3)
         )
 
 
@@ -1417,7 +1626,7 @@ class RaiderTrainerApp(ctk.CTk):
             font=("Arial", 14)
 
         ).pack(
-            pady=(0, 25)
+            pady=(0, 10)
         )
 
 
@@ -1453,7 +1662,7 @@ class RaiderTrainerApp(ctk.CTk):
         )
 
         self.weight_label.pack(
-        pady=(5, 10)
+        pady=(3, 5)
         )
 
         self.button(
@@ -1466,7 +1675,7 @@ class RaiderTrainerApp(ctk.CTk):
 
             width=320
         ).pack(
-            pady=(0,20)
+            pady=(0,8)
         )
 
 
@@ -1515,7 +1724,7 @@ class RaiderTrainerApp(ctk.CTk):
             width=320
 
         ).pack(
-            pady=15
+            pady=5
         )
 
 
@@ -1793,20 +2002,29 @@ class RaiderTrainerApp(ctk.CTk):
         )
 
 
-        ctk.CTkLabel(
+        self.camera_label = ctk.CTkLabel(
 
             camera_box,
 
             text=(
-                "LIVE CAMERA\n"
-                "WILL APPEAR HERE"
+                "Camera will start when you click below"
             ),
 
             font=("Arial", 19, "bold"),
 
             text_color="#4C5C55"
 
-        ).pack(expand=True)
+        )
+
+        self.camera_label.pack(
+            expand=True,
+            fill="both",
+            padx=20,
+            pady=20
+        )
+
+
+        print("DEBUG: camera_label created =", self.camera_label)
 
 
         # RIGHT PANEL
@@ -1930,71 +2148,79 @@ class RaiderTrainerApp(ctk.CTk):
         )
 
 
-        correct = ctk.CTkButton(
+        self.button(
+        panel,
+        "START POSE TRACKING",
+        self.start_pose_tracking,
+        width=250,
+        color=GREEN
+    ).pack(pady=10)
 
-            panel,
+        # correct = ctk.CTkButton(
 
-            text="CORRECT REP",
+        #     panel,
 
-            command=lambda:
-                self.rep_completed(
-                    "correct"
-                ),
+        #     text="CORRECT REP",
 
-            width=250,
+        #     command=lambda:
+        #         self.rep_completed(
+        #             "correct"
+        #         ),
 
-            fg_color=SUCCESS,
+        #     width=250,
 
-            hover_color="#5FAE7C",
+        #     fg_color=SUCCESS,
 
-            text_color=BG
-        )
+        #     hover_color="#5FAE7C",
 
-        correct.pack(pady=5)
+        #     text_color=BG
+        # )
 
-
-        intermediate = ctk.CTkButton(
-
-            panel,
-
-            text="INTERMEDIATE REP",
-
-            command=lambda:
-                self.rep_completed(
-                    "intermediate"
-                ),
-
-            width=250,
-
-            fg_color=ORANGE,
-
-            hover_color="#C89A53",
-
-            text_color=BG
-        )
-
-        intermediate.pack(pady=5)
+        # correct.pack(pady=5)
 
 
-        wrong = ctk.CTkButton(
+        # intermediate = ctk.CTkButton(
 
-            panel,
+        #     panel,
 
-            text="WRONG REP",
+        #     text="INTERMEDIATE REP",
 
-            command=lambda:
-                self.rep_completed(
-                    "wrong"
-                ),
+        #     command=lambda:
+        #         self.rep_completed(
+        #             "intermediate"
+        #         ),
 
-            width=250,
+        #     width=250,
 
-            fg_color=RED,
+        #     fg_color=ORANGE,
 
-            hover_color="#C95760"
-        )
+        #     hover_color="#C89A53",
 
-        wrong.pack(pady=5)
+        #     text_color=BG
+        # )
+
+        # intermediate.pack(pady=5)
+
+
+        # wrong = ctk.CTkButton(
+
+        #     panel,
+
+        #     text="WRONG REP",
+
+        #     command=lambda:
+        #         self.rep_completed(
+        #             "wrong"
+        #         ),
+
+        #     width=250,
+
+        #     fg_color=RED,
+
+        #     hover_color="#C95760"
+        # )
+
+        # wrong.pack(pady=5)
 
 
         self.update_workout_labels()
