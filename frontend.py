@@ -1,7 +1,6 @@
 import customtkinter as ctk
 import math
 import time
-from matplotlib.pylab import angle
 from ultralytics import YOLO
 import cv2
 import easyocr
@@ -61,7 +60,6 @@ class RaiderTrainerApp(ctk.CTk):
         self.lowest_right_angle = 180
         self.tracking_start_time = 0
         self.pose_tracking_active = False
-
         # Used to stop old timers when switching screens
         self.screen_token = 0
 
@@ -71,39 +69,24 @@ class RaiderTrainerApp(ctk.CTk):
             / "users.json"
         )
 
-        # -------------------------------------------------
-        # TEMPORARY USERS
-        # Backend/database can replace this later
-        # -------------------------------------------------
+        self.history_file = (
+            Path(__file__).resolve().parent
+            / "data"
+            / "history.json"
+        )
+
         self.users = self.load_users()
-        # self.users = {
-
-        #     "adminone": {
-        #         "password": "Admin123!xyz",
-        #         "role": "admin",
-        #         "locked": False,
-        #         "attempts": 0
-        #     },
-
-        #     "dipikaaa": {
-        #         "password": "Train123!abc",
-        #         "role": "user",
-        #         "locked": False,
-        #         "attempts": 0
-        #     }
-        # }
-
+        self.history_by_user = self.load_history()
         self.history = []
 
         self.workout = {}
 
-        self.ocr_reader = easyocr.Reader(['en'])
+        self.ocr_reader = easyocr.Reader(["en"])
         self.camera_feed = None
 
         self.logo = self.load_logo()
 
         self.show_welcome()
-
 
     # =====================================================
     # GENERAL FUNCTIONS
@@ -117,8 +100,38 @@ class RaiderTrainerApp(ctk.CTk):
         with open(self.users_file, "w") as file:
             json.dump(self.users, file, indent=4)
 
-    def extract_weight(self, text):
+    def load_history(self):
+        if self.history_file.exists():
+            try:
+                with open(
+                    self.history_file,
+                    "r",
+                    encoding="utf-8"
+                ) as file:
+                    return json.load(file)
+            except (OSError, json.JSONDecodeError):
+                return {}
 
+        return {}
+
+    def save_history(self):
+        self.history_file.parent.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+        with open(
+            self.history_file,
+            "w",
+            encoding="utf-8"
+        ) as file:
+            json.dump(
+                self.history_by_user,
+                file,
+                indent=4
+            )
+
+    def extract_weight(self, text):
         text = text.strip()
 
         match = re.fullmatch(
@@ -137,7 +150,10 @@ class RaiderTrainerApp(ctk.CTk):
 
     def scanWeight(self):
 
-        cameraFeed = cv2.VideoCapture(0)
+        cameraFeed = cv2.VideoCapture(
+            0, 
+            cv2.CAP_DSHOW
+            )
 
         if not cameraFeed.isOpened():
 
@@ -287,7 +303,10 @@ class RaiderTrainerApp(ctk.CTk):
             if self.pose_model is None:
                 self.pose_model = YOLO("yolov8n-pose.pt")
 
-            self.camera_feed = cv2.VideoCapture(0)
+            self.camera_feed = cv2.VideoCapture(
+                0,
+                cv2.CAP_DSHOW
+                )
 
             if not self.camera_feed.isOpened():
                 self.camera_feed.release()
@@ -561,7 +580,7 @@ class RaiderTrainerApp(ctk.CTk):
 
                 bar,
 
-                text="< Back",
+                text="Back",
 
                 command=back_function,
 
@@ -969,10 +988,14 @@ class RaiderTrainerApp(ctk.CTk):
 
 
         user["attempts"] = 0
+        
         self.save_users()
 
         self.current_user = username
-
+        self.history = self.history_by_user.get(
+            username,
+            []
+        )
 
         if user["role"] == "admin":
 
@@ -1220,6 +1243,10 @@ class RaiderTrainerApp(ctk.CTk):
         self.save_users()
 
         self.current_user = username
+        self.history = self.history_by_user.get(
+            username,
+            []
+        )
 
         self.show_dashboard()
 
@@ -1332,7 +1359,25 @@ class RaiderTrainerApp(ctk.CTk):
             pady=25
         )
 
+        total_correct = sum(
+            workout.get("correct", 0)
+            for workout in self.history
+        )
 
+        total_reps = sum(
+            workout.get("correct", 0)
+            + workout.get("intermediate", 0)
+            + workout.get("wrong", 0)
+            for workout in self.history
+        )
+
+        if total_reps > 0:
+            form_score = round(
+                (total_correct / total_reps) * 100
+            )
+            form_score_text = f"{form_score}%"
+        else:
+            form_score_text = "--"
         self.stat_card(
             stats,
             "WORKOUTS",
@@ -1343,14 +1388,13 @@ class RaiderTrainerApp(ctk.CTk):
         self.stat_card(
             stats,
             "FORM SCORE",
-            "84%"
+            form_score_text
         )
-
 
         self.stat_card(
             stats,
             "STREAK",
-            "3 DAYS"
+            "0 DAYS"
         )
 
 
@@ -2582,13 +2626,12 @@ class RaiderTrainerApp(ctk.CTk):
                     "wrong"
                 ]
         }
-
-
         self.history.append(
             record
         )
 
-
+        self.history_by_user[self.current_user] = self.history
+        self.save_history()
         self.show_summary(
             record
         )
@@ -3216,7 +3259,6 @@ class RaiderTrainerApp(ctk.CTk):
                 )
             )
 
-
         randomizer.shuffle(
             password
         )
@@ -3276,5 +3318,4 @@ class RaiderTrainerApp(ctk.CTk):
 if __name__ == "__main__":
 
     app = RaiderTrainerApp()
-
     app.mainloop()
