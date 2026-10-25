@@ -276,7 +276,10 @@ class RaiderTrainerApp(ctk.CTk):
 
 
     def start_pose_tracking(self):
-        if self.workout["exercise"] != "Bicep Curl":
+        if self.workout["exercise"] not in ( 
+            "Bicep Curl",
+            "Shoulder Press"
+            ):
             self.form_status.configure(
                 text="POSE TRACKING NOT CONFIGURED",
                 text_color=ORANGE
@@ -415,43 +418,98 @@ class RaiderTrainerApp(ctk.CTk):
             )
             return
 
-        if self.pose_state == "down":
-            if left_angle < 140 and right_angle < 140:
-                self.pose_state = "up"
-                self.lowest_left_angle = left_angle
-                self.lowest_right_angle = right_angle
+        if self.workout["exercise"] == "Bicep Curl":
 
-        elif self.pose_state == "up":
-            self.lowest_left_angle = min(
-                self.lowest_left_angle, left_angle
-            )
-            self.lowest_right_angle = min(
-                self.lowest_right_angle, right_angle
-            )
+            if self.pose_state == "down":
+                if left_angle < 140 and right_angle < 140:
+                    self.pose_state = "up"
+                    self.lowest_left_angle = left_angle
+                    self.lowest_right_angle = right_angle
 
-            if left_angle > 150 and right_angle > 150:
-                if (
-                    self.lowest_left_angle <= 30
-                    and self.lowest_right_angle <= 30
-                ):
-                    status = "correct"
+            elif self.pose_state == "up":
+                self.lowest_left_angle = min(
+                    self.lowest_left_angle, left_angle
+                )
+                self.lowest_right_angle = min(
+                    self.lowest_right_angle, right_angle
+                )
 
-                elif (
-                    self.lowest_left_angle <= 50
-                    and self.lowest_right_angle <= 50
-                ):
-                    status = "intermediate"
+                if left_angle > 150 and right_angle > 150:
+                    if (
+                        self.lowest_left_angle <= 30
+                        and self.lowest_right_angle <= 30
+                    ):
+                        status = "correct"
 
-                else:
-                    status = "wrong"
+                    elif (
+                        self.lowest_left_angle <= 50
+                        and self.lowest_right_angle <= 50
+                    ):
+                        status = "intermediate"
 
-                self.pose_state = "down"
+                    else:
+                        status = "wrong"
 
-                self.lowest_left_angle = 180
-                self.lowest_right_angle = 180
+                    self.pose_state = "down"
 
-                # Reuse your existing rep and set logic
-                self.rep_completed(status)
+                    self.lowest_left_angle = 180
+                    self.lowest_right_angle = 180
+
+                    # Reuse your existing rep and set logic
+                    self.rep_completed(status)
+
+        elif self.workout["exercise"] == "Shoulder Press":
+            if self.pose_state == "down":
+
+                if left_angle > 150 and right_angle > 150:
+                    self.pose_state = "up"
+
+                    # Track the highest extension angle
+                    self.lowest_left_angle = left_angle
+                    self.lowest_right_angle = right_angle
+
+            elif self.pose_state == "up":
+
+                # Keep track of the highest elbow angles
+                self.lowest_left_angle = max(
+                    self.lowest_left_angle, left_angle
+                )
+
+                self.lowest_right_angle = max(
+                    self.lowest_right_angle, right_angle
+                )
+
+                print(
+                    f"Left max: {self.lowest_left_angle:.1f}, "
+                    f"Right max: {self.lowest_right_angle:.1f}"
+                )
+
+                # Both elbows return to the bottom
+                if left_angle < 125 and right_angle < 125:
+
+                    if (
+                        self.lowest_left_angle >= 160
+                        and self.lowest_right_angle >= 160
+                    ):
+                        status = "correct"
+
+                    elif (
+                        self.lowest_left_angle >= 145
+                        and self.lowest_right_angle >= 145
+                    ):
+                        status = "intermediate"
+
+                    else:
+                        status = "wrong"
+
+                    self.pose_state = "down"
+
+                    self.lowest_left_angle = 0
+                    self.lowest_right_angle = 0
+
+                    # Reuse existing rep and set logic
+                    self.rep_completed(status)
+
 
     def clear_screen(self):
 
@@ -1843,7 +1901,7 @@ class RaiderTrainerApp(ctk.CTk):
         self.clear_screen()
 
         self.top_bar(
-            "Correct Form",
+            "Exercise Guide",
             self.show_dashboard
         )
 
@@ -1861,55 +1919,101 @@ class RaiderTrainerApp(ctk.CTk):
 
         form_card.pack_propagate(False)
 
+        exercise = self.workout["exercise"]
+
+        if exercise == "Shoulder Press":
+
+            title = "SHOULDER PRESS"
+
+            instructions = (
+                "BEFORE YOU BEGIN\n\n"
+                "1. Stand with a stable stance.\n\n"
+                "2. Keep your torso controlled.\n\n"
+                "3. Avoid excessive backward leaning.\n\n"
+                "4. Press in a comfortable range.\n\n"
+                "5. Keep your wrists reasonably aligned "
+                "over your elbows.\n\n"
+                "6. Do not force your elbows or shoulders "
+                "into a locked position.\n\n"
+                "7. Stop if you experience pain or "
+                "unusual discomfort."
+        )
+
+        elif exercise == "Bicep Curl":
+
+            title = "BICEP CURL"
+
+            instructions = (
+                "BEFORE YOU BEGIN\n\n"
+                "1. Stand in a stable position.\n\n"
+                "2. Keep your torso controlled.\n\n"
+                "3. Keep your upper arms reasonably steady.\n\n"
+                "4. Curl the weights in a controlled way.\n\n"
+                "5. Lower the weights slowly.\n\n"
+                "6. Avoid swinging your body.\n\n"
+                "7. Stop if you experience pain or "
+                "unusual discomfort."
+            )
+
+        else:
+            title = exercise.upper()
+
+            instructions = (
+                "Review your exercise technique before "
+                "starting your workout."
+        )
+
 
         ctk.CTkLabel(
 
             form_card,
 
-            text=(
-                self.workout["exercise"].upper()
-            ),
+            text=title,
 
             font=("Arial", 28, "bold"),
 
             text_color=WHITE
 
         ).pack(
-            pady=(45, 10)
+            pady=(25, 10)
         )
 
-
-        instructions = (
-
-            "CORRECT FORM\n\n"
-
-            "• Start in a stable position.\n\n"
-
-            "• Keep your shoulders aligned.\n\n"
-
-            "• Keep the movement controlled.\n\n"
-
-            "• Avoid swinging your body.\n\n"
-
-            "• Complete the full movement."
-        )
 
 
         ctk.CTkLabel(
 
             form_card,
 
-            text=instructions,
+            text="Exercise Technique Guide",
 
-            font=("Arial", 17),
+            font=("Arial", 15),
 
             text_color=GRAY,
 
-            justify="left"
-
         ).pack(
-            pady=20
+            pady=(0,15)
         )
+
+        ctk.CTkLabel(
+            form_card,
+            text=instructions,
+            font=("Arial", 15),
+            text_color=GRAY,
+            justify="left",
+            wraplength=680
+        ).pack(pady=10)
+
+        ctk.CTkLabel(
+            form_card,
+            text=(
+                "This guide provides general exercise "
+                "information. Camera tracking cannot "
+                "guarantee safe form."
+            ),
+            font=("Arial", 11),
+            text_color=GRAY,
+            wraplength=680
+        ).pack(pady=5)
 
 
         self.button(
@@ -1922,8 +2026,8 @@ class RaiderTrainerApp(ctk.CTk):
 
             width=260
 
-        ).pack(
-            pady=20
+            ).pack(
+                pady=20
         )
 
 
