@@ -76,8 +76,7 @@ class RaiderTrainerApp(ctk.CTk):
         )
 
         self.users = self.load_users()
-        self.history_by_user = self.load_history()
-        self.history = []
+        self.history = self.load_exercise_history()
 
         self.workout = {}
 
@@ -292,7 +291,10 @@ class RaiderTrainerApp(ctk.CTk):
 
 
     def start_pose_tracking(self):
-        if self.workout["exercise"] != "Bicep Curl":
+        if self.workout["exercise"] not in ( 
+            "Bicep Curl",
+            "Shoulder Press"
+            ):
             self.form_status.configure(
                 text="POSE TRACKING NOT CONFIGURED",
                 text_color=ORANGE
@@ -434,43 +436,203 @@ class RaiderTrainerApp(ctk.CTk):
             )
             return
 
-        if self.pose_state == "down":
-            if left_angle < 140 and right_angle < 140:
-                self.pose_state = "up"
-                self.lowest_left_angle = left_angle
-                self.lowest_right_angle = right_angle
+        if self.workout["exercise"] == "Bicep Curl":
 
-        elif self.pose_state == "up":
-            self.lowest_left_angle = min(
-                self.lowest_left_angle, left_angle
+            if self.pose_state == "down":
+                if left_angle < 140 and right_angle < 140:
+                    self.pose_state = "up"
+                    self.lowest_left_angle = left_angle
+                    self.lowest_right_angle = right_angle
+
+            elif self.pose_state == "up":
+                self.lowest_left_angle = min(
+                    self.lowest_left_angle, left_angle
+                )
+                self.lowest_right_angle = min(
+                    self.lowest_right_angle, right_angle
+                )
+
+                if left_angle > 150 and right_angle > 150:
+                    if (
+                        self.lowest_left_angle <= 30
+                        and self.lowest_right_angle <= 30
+                    ):
+                        status = "correct"
+
+                    elif (
+                        self.lowest_left_angle <= 50
+                        and self.lowest_right_angle <= 50
+                    ):
+                        status = "intermediate"
+
+                    else:
+                        status = "wrong"
+
+                    self.pose_state = "down"
+
+                    self.lowest_left_angle = 180
+                    self.lowest_right_angle = 180
+
+                    # Reuse your existing rep and set logic
+                    self.rep_completed(status)
+
+        elif self.workout["exercise"] == "Shoulder Press":
+            if self.pose_state == "down":
+
+                if left_angle > 150 and right_angle > 150:
+                    self.pose_state = "up"
+
+                    # Track the highest extension angle
+                    self.lowest_left_angle = left_angle
+                    self.lowest_right_angle = right_angle
+
+            elif self.pose_state == "up":
+
+                # Keep track of the highest elbow angles
+                self.lowest_left_angle = max(
+                    self.lowest_left_angle, left_angle
+                )
+
+                self.lowest_right_angle = max(
+                    self.lowest_right_angle, right_angle
+                )
+
+                # print(
+                #     f"Left max: {self.lowest_left_angle:.1f}, "
+                #     f"Right max: {self.lowest_right_angle:.1f}"
+                # )
+
+                # Both elbows return to the bottom
+                if left_angle < 125 and right_angle < 125:
+
+                    if (
+                        self.lowest_left_angle >= 160
+                        and self.lowest_right_angle >= 160
+                    ):
+                        status = "correct"
+
+                    elif (
+                        self.lowest_left_angle >= 145
+                        and self.lowest_right_angle >= 145
+                    ):
+                        status = "intermediate"
+
+                    else:
+                        status = "wrong"
+
+                    self.pose_state = "down"
+
+                    self.lowest_left_angle = 0
+                    self.lowest_right_angle = 0
+
+                    # Reuse existing rep and set logic
+                    self.rep_completed(status)
+
+    def load_exercise_history(self):
+        self.exercise_file = (
+        Path(__file__).resolve().parent
+        / "data"
+        / "exercise.json"
+    )
+
+        # Make sure the data folder exists
+        self.exercise_file.parent.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+        # Create the JSON file if it does not exist
+        if not self.exercise_file.exists():
+            with open(self.exercise_file, "w") as file:
+                json.dump({"workout_history": []}, file, indent=4)
+
+        try:
+            with open(self.exercise_file, "r") as file:
+                data = json.load(file)
+
+            return data.get("workout_history", [])
+
+        except (json.JSONDecodeError, OSError):
+            return []
+
+
+    def save_exercise_history(self):
+        with open(self.exercise_file, "w") as file:
+            json.dump(
+                {"workout_history": self.history},
+                file,
+                indent=4
             )
-            self.lowest_right_angle = min(
-                self.lowest_right_angle, right_angle
-            )
 
-            if left_angle > 150 and right_angle > 150:
-                if (
-                    self.lowest_left_angle <= 30
-                    and self.lowest_right_angle <= 30
-                ):
-                    status = "correct"
+    def save_current_rep(self):
+    # Find the record for this active workout
+        if not self.workout.get("history_id"):
+            record = {
+                "username": self.current_user,
+                "date": datetime.now().strftime("%m/%d/%Y"),
+                "exercise": self.workout["exercise"],
+                "weight": self.workout["weight"],
+                "reps": self.workout["reps"],
+                "sets": self.workout["sets"],
+                "rest": self.workout["rest"],
+                "correct": 0,
+                "intermediate": 0,
+                "wrong": 0,
+                "completed": False,
+                "rep_feedback": []
+            }
 
-                elif (
-                    self.lowest_left_angle <= 50
-                    and self.lowest_right_angle <= 50
-                ):
-                    status = "intermediate"
+            self.history.append(record)
+            self.workout["history_id"] = id(record)
 
-                else:
-                    status = "wrong"
+        # Locate the same record again
+        record = next(
+            (
+                item for item in self.history
+                if id(item) == self.workout["history_id"]
+            ),
+            None
+        )
 
-                self.pose_state = "down"
+        if record is None:
+            return
 
-                self.lowest_left_angle = 180
-                self.lowest_right_angle = 180
+        record["rep_feedback"] = list(
+            self.workout["rep_feedback"]
+        )
+        record["correct"] = self.workout["correct"]
+        record["intermediate"] = self.workout["intermediate"]
+        record["wrong"] = self.workout["wrong"]
 
-                # Reuse your existing rep and set logic
-                self.rep_completed(status)
+        self.save_exercise_history()
+
+    def show_workout_completed(self):
+        self.clear_screen()
+
+        panel = ctk.CTkFrame(self, fg_color="transparent")
+        panel.pack(expand=True)
+
+        ctk.CTkLabel(
+            panel,
+            text="WORKOUT COMPLETED!",
+            font=("Arial", 28, "bold"),
+            text_color=GREEN
+        ).pack(pady=20)
+
+        ctk.CTkLabel(
+            panel,
+            text="Great job! You completed all your sets.",
+            font=("Arial", 16)
+        ).pack(pady=10)
+
+        self.button(
+            panel,
+            "BACK TO DASHBOARD",
+            self.show_dashboard,
+            width=250,
+            color=GREEN
+        ).pack(pady=20)
+
 
     def clear_screen(self):
 
@@ -1358,6 +1520,11 @@ class RaiderTrainerApp(ctk.CTk):
             padx=35,
             pady=25
         )
+        
+        user_history = [
+            workout for workout in self.history
+            if workout.get("username") == self.current_user
+        ]
 
         total_correct = sum(
             workout.get("correct", 0)
@@ -1370,18 +1537,19 @@ class RaiderTrainerApp(ctk.CTk):
             + workout.get("wrong", 0)
             for workout in self.history
         )
-
+        
         if total_reps > 0:
-            form_score = round(
-                (total_correct / total_reps) * 100
-            )
-            form_score_text = f"{form_score}%"
+            form_score_text = f"{round(total_correct / total_reps * 100)}%"
         else:
-            form_score_text = "--"
+             form_score_text = "--"
+
+         workout_count = len(user_history)
+        
+        
         self.stat_card(
             stats,
             "WORKOUTS",
-            str(len(self.history))
+            str(len(user_history))
         )
 
 
@@ -1872,7 +2040,9 @@ class RaiderTrainerApp(ctk.CTk):
             "wrong": 0,
             "set_correct": 0,
             "set_intermediate": 0,
-            "set_wrong": 0
+            "set_wrong": 0,
+            "rep_feedback" : [],
+            "completed" : False
         }
 
         self.show_correct_form()
@@ -1887,7 +2057,7 @@ class RaiderTrainerApp(ctk.CTk):
         self.clear_screen()
 
         self.top_bar(
-            "Correct Form",
+            "Exercise Guide",
             self.show_dashboard
         )
 
@@ -1905,55 +2075,101 @@ class RaiderTrainerApp(ctk.CTk):
 
         form_card.pack_propagate(False)
 
+        exercise = self.workout["exercise"]
+
+        if exercise == "Shoulder Press":
+
+            title = "SHOULDER PRESS"
+
+            instructions = (
+                "BEFORE YOU BEGIN\n\n"
+                "1. Stand with a stable stance.\n\n"
+                "2. Keep your torso controlled.\n\n"
+                "3. Avoid excessive backward leaning.\n\n"
+                "4. Press in a comfortable range.\n\n"
+                "5. Keep your wrists reasonably aligned "
+                "over your elbows.\n\n"
+                "6. Do not force your elbows or shoulders "
+                "into a locked position.\n\n"
+                "7. Stop if you experience pain or "
+                "unusual discomfort."
+        )
+
+        elif exercise == "Bicep Curl":
+
+            title = "BICEP CURL"
+
+            instructions = (
+                "BEFORE YOU BEGIN\n\n"
+                "1. Stand in a stable position.\n\n"
+                "2. Keep your torso controlled.\n\n"
+                "3. Keep your upper arms reasonably steady.\n\n"
+                "4. Curl the weights in a controlled way.\n\n"
+                "5. Lower the weights slowly.\n\n"
+                "6. Avoid swinging your body.\n\n"
+                "7. Stop if you experience pain or "
+                "unusual discomfort."
+            )
+
+        else:
+            title = exercise.upper()
+
+            instructions = (
+                "Review your exercise technique before "
+                "starting your workout."
+        )
+
 
         ctk.CTkLabel(
 
             form_card,
 
-            text=(
-                self.workout["exercise"].upper()
-            ),
+            text=title,
 
             font=("Arial", 28, "bold"),
 
             text_color=WHITE
 
         ).pack(
-            pady=(45, 10)
+            pady=(25, 10)
         )
 
-
-        instructions = (
-
-            "CORRECT FORM\n\n"
-
-            "• Start in a stable position.\n\n"
-
-            "• Keep your shoulders aligned.\n\n"
-
-            "• Keep the movement controlled.\n\n"
-
-            "• Avoid swinging your body.\n\n"
-
-            "• Complete the full movement."
-        )
 
 
         ctk.CTkLabel(
 
             form_card,
 
-            text=instructions,
+            text="Exercise Technique Guide",
 
-            font=("Arial", 17),
+            font=("Arial", 15),
 
             text_color=GRAY,
 
-            justify="left"
-
         ).pack(
-            pady=20
+            pady=(0,15)
         )
+
+        ctk.CTkLabel(
+            form_card,
+            text=instructions,
+            font=("Arial", 15),
+            text_color=GRAY,
+            justify="left",
+            wraplength=680
+        ).pack(pady=10)
+
+        ctk.CTkLabel(
+            form_card,
+            text=(
+                "This guide provides general exercise "
+                "information. Camera tracking cannot "
+                "guarantee safe form."
+            ),
+            font=("Arial", 11),
+            text_color=GRAY,
+            wraplength=680
+        ).pack(pady=5)
 
 
         self.button(
@@ -1966,8 +2182,8 @@ class RaiderTrainerApp(ctk.CTk):
 
             width=260
 
-        ).pack(
-            pady=20
+            ).pack(
+                pady=20
         )
 
 
@@ -2298,6 +2514,23 @@ class RaiderTrainerApp(ctk.CTk):
         status
     ):
 
+        feedback_labels = {
+            "correct": "Correct",
+            "intermediate": "Intermediate",
+            "wrong": "Incorrect"
+        }
+
+        rep_record = {
+            "set_number": self.workout["current_set"],
+            "rep_number": self.workout["current_rep"] + 1,
+            "form_feedback": feedback_labels[status]
+        }
+
+        self.workout["rep_feedback"].append(rep_record)
+
+        # Save this rep immediately
+        self.save_current_rep()
+
         self.workout[
             "current_rep"
         ] += 1
@@ -2311,6 +2544,8 @@ class RaiderTrainerApp(ctk.CTk):
         self.workout[
             "set_" + status
         ] += 1
+
+        self.save_current_rep()
 
 
         if status == "correct":
@@ -2578,64 +2813,23 @@ class RaiderTrainerApp(ctk.CTk):
     # =====================================================
 
     def finish_workout(self):
+        self.stop_pose_tracking()
+        self.workout["completed"] = True
+        self.save_current_rep()
 
-        record = {
-
-            "date":
-                datetime.now().strftime(
-                    "%m/%d/%Y"
-                ),
-
-            "exercise":
-                self.workout[
-                    "exercise"
-                ],
-
-            "weight":
-                self.workout[
-                    "weight"
-                ],
-
-            "reps":
-                self.workout[
-                    "reps"
-                ],
-
-            "sets":
-                self.workout[
-                    "sets"
-                ],
-
-            "rest":
-                self.workout[
-                    "rest"
-                ],
-
-            "correct":
-                self.workout[
-                    "correct"
-                ],
-
-            "intermediate":
-                self.workout[
-                    "intermediate"
-                ],
-
-            "wrong":
-                self.workout[
-                    "wrong"
-                ]
-        }
-        self.history.append(
-            record
+        record = next(
+            (
+                item for item in self.history
+                if id(item) == self.workout.get("history_id")
+            ),
+            None
         )
 
-        self.history_by_user[self.current_user] = self.history
-        self.save_history()
-        self.show_summary(
-            record
-        )
+        if record is not None:
+            record["completed"] = True
+            self.save_exercise_history()
 
+        self.show_workout_completed()
 
     # =====================================================
     # SUMMARY
@@ -2848,27 +3042,24 @@ class RaiderTrainerApp(ctk.CTk):
         )
 
 
-        if not self.history:
+        user_history = [
+            workout for workout in self.history
+            if workout.get("username") == self.current_user
+        ]
 
+        if not user_history:
             ctk.CTkLabel(
-
                 scroll,
-
-                text="No workouts recorded yet.",
-
-                font=("Arial", 20, "bold"),
-
+                text="No workouts yet. Complete a workout to see your history.",
+                font=("Arial", 15),
                 text_color=GRAY
-
-            ).pack(
-                pady=100
-            )
+            ).pack(pady=40)
 
             return
 
 
         for workout in reversed(
-            self.history
+            user_history
         ):
 
             history_card = self.card(
