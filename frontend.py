@@ -84,7 +84,8 @@ class RaiderTrainerApp(ctk.CTk):
 
         self.workout = {}
 
-        self.ocr_reader = easyocr.Reader(["en"])
+        # Lazy-load EasyOCR when the dumbbell scanner is opened
+        self.ocr_reader = None
         self.camera_feed = None
 
         self.logo = self.load_logo()
@@ -264,6 +265,31 @@ class RaiderTrainerApp(ctk.CTk):
         ):
             self.scanner_window.focus()
             return
+
+        if self.ocr_reader is None:
+            self.setup_message.configure(
+                text="Loading OCR scanner... please wait.",
+                text_color=ORANGE
+            )
+            self.update_idletasks()
+
+            try:
+                self.ocr_reader = easyocr.Reader(["en"])
+            except Exception as error:
+                print("OCR initialization error:", error)
+                self.setup_message.configure(
+                    text="Could not initialize OCR scanner.",
+                    text_color=RED
+                )
+                return
+
+            if self.detected_weight is None:
+                self.setup_message.configure(text="")
+            else:
+                self.setup_message.configure(
+                    text=f"Weight set to {self.detected_weight}.",
+                    text_color=SUCCESS
+                )
 
         self.scanner_feed = cv2.VideoCapture(
             0,
