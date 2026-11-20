@@ -52,6 +52,7 @@ class RaiderTrainerApp(ctk.CTk):
         self.minsize(1050, 680)
 
         self.configure(fg_color=BG)
+        self.protocol("WM_DELETE_WINDOW", self.on_closing)
 
         self.current_user = None
         self.pose_model = None
@@ -296,6 +297,44 @@ class RaiderTrainerApp(ctk.CTk):
 
         cameraFeed.release()
         cv2.destroyAllWindows()
+
+    def apply_manual_weight(self):
+        raw_value = self.manual_weight_entry.get().strip()
+        unit = self.weight_unit_selector.get()
+
+        try:
+            weight_value = float(raw_value)
+        except ValueError:
+            self.setup_message.configure(
+                text="Enter a valid numeric weight.",
+                text_color=RED
+            )
+            return
+
+        if weight_value <= 0 or weight_value > 1500:
+            self.setup_message.configure(
+                text="Weight must be between 0.1 and 1500.",
+                text_color=RED
+            )
+            return
+
+        formatted_value = (
+            int(weight_value)
+            if weight_value.is_integer()
+            else round(weight_value, 2)
+        )
+
+        self.detected_weight = f"{formatted_value} {unit}"
+
+        self.weight_label.configure(
+            text=self.detected_weight,
+            text_color=SUCCESS
+        )
+
+        self.setup_message.configure(
+            text=f"Weight set to {self.detected_weight}.",
+            text_color=SUCCESS
+        )
 
     def calculate_angle(self, point1, point2, point3):
         x1, y1 = point1
@@ -660,15 +699,15 @@ class RaiderTrainerApp(ctk.CTk):
 
 
     def clear_screen(self):
-
         self.stop_pose_tracking()
-
-
         self.screen_token += 1
 
         for widget in self.winfo_children():
-            widget.destroy()
+             widget.destroy()
 
+    def on_closing(self):
+        self.stop_pose_tracking()
+        self.destroy()
 
     def load_logo(self):
 
@@ -1818,12 +1857,12 @@ class RaiderTrainerApp(ctk.CTk):
 
         setup_card.configure(
             width=700,
-            height=570
+            height=650
         )
 
         setup_card.pack(
             expand=True,
-            pady=25
+            pady=10
         )
 
         setup_card.pack_propagate(False)
@@ -1891,7 +1930,7 @@ class RaiderTrainerApp(ctk.CTk):
         )
 
         self.weight_label.pack(
-        pady=(3, 5)
+            pady=(3, 5)
         )
 
         self.button(
@@ -1904,8 +1943,58 @@ class RaiderTrainerApp(ctk.CTk):
 
             width=320
         ).pack(
-            pady=(0,8)
+            pady=(0, 8)
         )
+
+
+        manual_row = ctk.CTkFrame(
+            setup_card,
+            fg_color="transparent"
+        )
+        manual_row.pack(pady=(2, 10))
+
+        self.manual_weight_entry = ctk.CTkEntry(
+            manual_row,
+            placeholder_text="Or enter weight",
+            width=135,
+            height=40,
+            fg_color=CARD_LIGHT,
+            border_color=BORDER
+        )
+        self.manual_weight_entry.pack(side="left", padx=(0, 6))
+        self.manual_weight_entry.bind(
+            "<Return>",
+            lambda event: self.apply_manual_weight()
+        )
+
+        self.weight_unit_selector = ctk.CTkSegmentedButton(
+            manual_row,
+            values=["lb", "kg"],
+            width=95,
+            height=40,
+            fg_color=CARD_LIGHT,
+            selected_color=GREEN,
+            selected_hover_color=GREEN_HOVER,
+            unselected_color=CARD_LIGHT,
+            unselected_hover_color="#29342F",
+            text_color=WHITE
+        )
+        self.weight_unit_selector.set("lb")
+        self.weight_unit_selector.pack(side="left", padx=(0, 6))
+
+        set_weight_btn = ctk.CTkButton(
+            manual_row,
+            text="SET",
+            command=self.apply_manual_weight,
+            width=78,
+            height=40,
+            corner_radius=10,
+            fg_color=GREEN,
+            hover_color=GREEN_HOVER,
+            text_color=WHITE,
+            font=("Arial", 13, "bold")
+        )
+        set_weight_btn.pack(side="left")
 
 
         self.reps = self.number_entry(
@@ -1953,7 +2042,7 @@ class RaiderTrainerApp(ctk.CTk):
             width=320
 
         ).pack(
-            pady=5
+            pady=8
         )
 
 
@@ -2039,7 +2128,7 @@ class RaiderTrainerApp(ctk.CTk):
 
         if self.detected_weight is None:
             self.setup_message.configure(
-                text="Please scan the dumbbell weight.",
+                text="Please scan or enter a weight.",
                 text_color=RED
             )
             return
