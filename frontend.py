@@ -156,147 +156,404 @@ class RaiderTrainerApp(ctk.CTk):
                 indent=4
             )
 
-    def extract_weight(self, text):
-        text = text.strip()
+    def extract_weight(self, text, default_unit="lb"):
+        cleaned = text.strip().replace(",", ".")
 
+        # Match either a bare number (e.g., "15") or number + unit (e.g., "15 LB", "7.5 kg")
         match = re.fullmatch(
-            r"(\d+)\s*(LB|LBS)",
-            text,
+            r"(\d+(?:\.\d+)?)\s*(LB|LBS|KG|KGS)?",
+            cleaned,
             re.IGNORECASE
+        )
+
+        if not match:
+            match = re.search(
+                r"\b(\d+(?:\.\d+)?)\s*(LB|LBS|KG|KGS)?\b",
+                cleaned,
+                re.IGNORECASE
             )
 
         if match:
+            value = float(match.group(1))
+            if value < 0.5 or value > 1500:
+                return None
 
-            weight = int(match.group(1))
+            formatted_val = (
+                int(value)
+                if value.is_integer()
+                else round(value, 2)
+            )
 
-            return weight
+            raw_unit = match.group(2)
+            if raw_unit:
+                unit = "kg" if raw_unit.upper().startswith("KG") else "lb"
+            else:
+                unit = default_unit
+
+            return f"{formatted_val} {unit}"
+
+        return None
+
+    def preprocess_for_ocr(self, image_bgr):
+        # Upscale 2x so small dumbbell markings and digits are easier to detect
+        upscaled = cv2.resize(
+            image_bgr,
+            None,
+            fx=2.0,
+            fy=2.0,
+            interpolation=cv2.INTER_CUBIC
+        )
+
+        gray = cv2.cvtColor(upscaled, cv2.COLOR_BGR2GRAY)
+
+        # CLAHE normalizes screen glare AND boosts embossed rubber/iron dumbbell contrast
+        clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8))
+        enhanced = clahe.apply(gray)
+
+        # Mild unsharp mask to sharpen digit edges
+        blurred = cv2.GaussianBlur(enhanced, (0, 0), 2.0)
+        sharpened = cv2.addWeighted(enhanced, 1.5, blurred, -0.5, 0)
+
+        # High-contrast binary fallback for shadowed/low-contrast dumbbells
+        adaptive = cv2.adaptiveThreshold(
+            enhanced,
+            255,
+            cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+            cv2.THRESH_BINARY,
+            31,
+            10
+        )
+
+        return [sharpened, adaptive]
+
+    def read_weight_from_image(self, image_bgr, default_unit):
+        allowlist = "0123456789.LBKGlbkg "
+
+        for processed in self.preprocess_for_ocr(image_bgr):
+            results = self.ocr_reader.readtext(
+                processed,
+                allowlist=allowlist,
+                detail=0
+            )
+
+            # 1. Check individual detected text tokens first
+            for detected_text in results:
+                weight_str = self.extract_weight(
+                    detected_text,
+                    default_unit=default_unit
+                )
+                if weight_str is not None:
+                    return weight_str
+
+            # 2. Check combined text in case "15" and "LB" were split into separate boxes
+            if len(results) > 1:
+                combined_text = " ".join(results)
+                weight_str = self.extract_weight(
+                    combined_text,
+                    default_unit=default_unit
+                )
+                if weight_str is not None:
+                    return weight_str
 
         return None
 
     def scanWeight(self):
-
-        cameraFeed = cv2.VideoCapture(
-            0, 
-            cv2.CAP_DSHOW
-            )
-
-        if not cameraFeed.isOpened():
-
-            self.setup_message.configure(
-                text="Could not open camera."
-            )
-
+        if (
+            getattr(self, "scanner_window", None) is not None
+            and self.scanner_window.winfo_exists()
+        ):
+            self.scanner_window.focus()
             return
 
+        self.scanner_feed = cv2.VideoCapture(
+            0,
+            cv2.CAP_DSHOW
+        )
 
-        print("Camera opened. Press S to scan.")
+        if not self.scanner_feed.isOpened():
+            self.scanner_feed.release()
+            self.scanner_feed = None
+            self.setup_message.configure(
+                text="Could not open camera.",
+                text_color=RED
+            )
+            return
 
+        self.scanner_feed.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+        self.scanner_feed.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
 
-        while cameraFeed.isOpened():
+        self.latest_scan_frame = None
+        self.scanner_active = True
 
-            cameraStatus, cameraFrame = cameraFeed.read()
+        current_unit = (
+            self.weight_unit_selector.get()
+            if getattr(self, "weight_unit_selector", None) is not None
+            else "lb"
+        )
 
-            if not cameraStatus:
+        self.scanner_window = ctk.CTkToplevel(self)
+        self.scanner_window.title("Dumbbell Weight Scanner")
+        self.scanner_window.geometry("680x655")
+        self.scanner_window.resizable(False, False)
+        self.scanner_window.configure(fg_color=BG)
+        self.scanner_window.transient(self)
+        self.scanner_window.grab_set()
+        self.scanner_window.protocol(
+            "WM_DELETE_WINDOW",
+            self.close_scanner
+        )
 
-                print("Could not get camera frame")
-                break
+        self.scanner_window.bind(
+            "<Return>",
+            lambda event: self.capture_and_scan_weight()
+        )
+        self.scanner_window.bind(
+            "<s>",
+            lambda event: self.capture_and_scan_weight()
+        )
+        self.scanner_window.bind(
+            "<S>",
+            lambda event: self.capture_and_scan_weight()
+        )
+        self.scanner_window.bind(
+            "<Escape>",
+            lambda event: self.close_scanner()
+        )
+        self.scanner_window.bind(
+            "<q>",
+            lambda event: self.close_scanner()
+        )
+        self.scanner_window.bind(
+            "<Q>",
+            lambda event: self.close_scanner()
+        )
 
-            cv2.imshow(
-                "Dumbbell Weight Scanner",
-                cameraFrame
+        ctk.CTkLabel(
+            self.scanner_window,
+            text="SCAN DUMBBELL WEIGHT",
+            font=("Arial", 22, "bold"),
+            text_color=WHITE
+        ).pack(pady=(16, 4))
+
+        ctk.CTkLabel(
+            self.scanner_window,
+            text=(
+                "1. Center the weight number (e.g., 15, 15 LB, or 10 KG) inside the green box.\n"
+                "2. Hold steady and click SCAN NOW."
+            ),
+            font=("Arial", 13),
+            text_color=GRAY,
+            justify="center"
+        ).pack(pady=(0, 10))
+
+        preview_card = self.card(self.scanner_window)
+        preview_card.pack(padx=25, pady=(0, 8))
+
+        self.scanner_preview_label = ctk.CTkLabel(
+            preview_card,
+            text="Starting camera...",
+            width=560,
+            height=360,
+            fg_color="#060907",
+            corner_radius=12,
+            text_color=GRAY
+        )
+        self.scanner_preview_label.pack(padx=12, pady=12)
+
+        unit_row = ctk.CTkFrame(
+            self.scanner_window,
+            fg_color="transparent"
+        )
+        unit_row.pack(pady=(2, 6))
+
+        ctk.CTkLabel(
+            unit_row,
+            text="Default unit for number-only labels:",
+            font=("Arial", 12),
+            text_color=GRAY
+        ).pack(side="left", padx=(0, 8))
+
+        self.scanner_unit_selector = ctk.CTkSegmentedButton(
+            unit_row,
+            values=["lb", "kg"],
+            width=90,
+            height=32,
+            fg_color=CARD_LIGHT,
+            selected_color=GREEN,
+            selected_hover_color=GREEN_HOVER,
+            unselected_color=CARD_LIGHT,
+            unselected_hover_color="#29342F",
+            text_color=WHITE
+        )
+        self.scanner_unit_selector.set(current_unit)
+        self.scanner_unit_selector.pack(side="left")
+
+        self.scanner_status_label = ctk.CTkLabel(
+            self.scanner_window,
+            text="Ready — align the weight number and click SCAN NOW.",
+            font=("Arial", 13, "bold"),
+            text_color=MINT
+        )
+        self.scanner_status_label.pack(pady=(2, 8))
+
+        button_row = ctk.CTkFrame(
+            self.scanner_window,
+            fg_color="transparent"
+        )
+        button_row.pack(pady=(0, 14))
+
+        self.button(
+            button_row,
+            "SCAN NOW",
+            self.capture_and_scan_weight,
+            width=210,
+            color=GREEN
+        ).pack(side="left", padx=8)
+
+        cancel_btn = ctk.CTkButton(
+            button_row,
+            text="CANCEL",
+            command=self.close_scanner,
+            width=160,
+            height=48,
+            corner_radius=12,
+            fg_color=CARD_LIGHT,
+            hover_color="#4A2528",
+            text_color=RED,
+            font=("Arial", 14, "bold")
+        )
+        cancel_btn.pack(side="left", padx=8)
+
+        self.update_scanner_feed()
+
+    def update_scanner_feed(self):
+        if (
+            not self.scanner_active
+            or self.scanner_feed is None
+            or not self.scanner_feed.isOpened()
+        ):
+            return
+
+        if (
+            self.scanner_window is None
+            or not self.scanner_window.winfo_exists()
+        ):
+            self.close_scanner()
+            return
+
+        success, frame = self.scanner_feed.read()
+        if not success:
+            self.close_scanner()
+            return
+
+        self.latest_scan_frame = frame.copy()
+
+        display_frame = frame.copy()
+        height, width, _ = display_frame.shape
+        box_w, box_h = int(width * 0.55), int(height * 0.45)
+        x1 = (width - box_w) // 2
+        y1 = (height - box_h) // 2
+        x2 = x1 + box_w
+        y2 = y1 + box_h
+
+        cv2.rectangle(
+            display_frame,
+            (x1, y1),
+            (x2, y2),
+            (118, 200, 147),
+            2
+        )
+
+        rgb_frame = cv2.cvtColor(display_frame, cv2.COLOR_BGR2RGB)
+        image = Image.fromarray(rgb_frame)
+        photo = ctk.CTkImage(
+            light_image=image,
+            dark_image=image,
+            size=(560, 360)
+        )
+
+        self.scanner_preview_label.configure(image=photo, text="")
+        self.scanner_preview_label.image = photo
+
+        if self.scanner_active:
+            self.scanner_window.after(15, self.update_scanner_feed)
+
+    def capture_and_scan_weight(self):
+        if self.latest_scan_frame is None:
+            return
+
+        self.scanner_status_label.configure(
+            text="Scanning label... hold steady.",
+            text_color=ORANGE
+        )
+        self.scanner_window.update_idletasks()
+
+        default_unit = self.scanner_unit_selector.get()
+        frame = self.latest_scan_frame
+        height, width, _ = frame.shape
+        box_w, box_h = int(width * 0.55), int(height * 0.45)
+        x1 = (width - box_w) // 2
+        y1 = (height - box_h) // 2
+
+        roi = frame[y1:y1 + box_h, x1:x1 + box_w]
+
+        # 1. Scan enhanced target box first
+        detected_weight = self.read_weight_from_image(
+            roi,
+            default_unit
+        )
+
+        # 2. Fallback to full frame if the label was slightly outside the green box
+        if detected_weight is None:
+            detected_weight = self.read_weight_from_image(
+                frame,
+                default_unit
             )
 
-            key = cv2.waitKey(1) & 0xFF
+        if detected_weight is not None:
+            self.detected_weight = detected_weight
 
-            # Press S to scan
-            if key == ord("s"):
+            # Sync the unit toggle back to the setup screen
+            scanned_unit = detected_weight.split()[-1]
+            if getattr(self, "weight_unit_selector", None) is not None:
+                self.weight_unit_selector.set(scanned_unit)
 
-                print("Scanning...")
+            self.weight_label.configure(
+                text=self.detected_weight,
+                text_color=SUCCESS
+            )
+            self.setup_message.configure(
+                text=f"Weight scanned: {self.detected_weight}.",
+                text_color=SUCCESS
+            )
+            self.close_scanner(cancelled=False)
+        else:
+            self.scanner_status_label.configure(
+                text="No valid weight found. Center the number in the box and try again.",
+                text_color=RED
+            )
 
-                textResults = self.ocr_reader.readtext(
-                    cameraFrame
-                )
+    def close_scanner(self, cancelled=True):
+        self.scanner_active = False
 
-                if len(textResults) == 0:
+        if getattr(self, "scanner_feed", None) is not None:
+            self.scanner_feed.release()
+            self.scanner_feed = None
 
-                    print("No text detected")
+        if (
+            getattr(self, "scanner_window", None) is not None
+            and self.scanner_window.winfo_exists()
+        ):
+            self.scanner_window.grab_release()
+            self.scanner_window.destroy()
 
-                    self.setup_message.configure(
-                        text="No text detected."
-                    )
+        self.scanner_window = None
 
-                else:
-
-                    foundWeight = False
-
-                    for detection in textResults:
-
-                        detectedText = detection[1]
-                        confidence = detection[2]
-
-                        print(
-                            "Text:",
-                            detectedText
-                        )
-
-                        print(
-                            "Confidence:",
-                            confidence
-                        )
-
-                        weight = self.extract_weight(
-                            detectedText
-                        )
-
-                        if weight is not None:
-
-                            print("-------------------------")
-
-                            print(
-                                "VALID WEIGHT:",
-                                weight,
-                                "lb"
-                            )
-
-                            print("-------------------------")
-
-                            foundWeight = True
-
-                            # Save detected weight
-                            self.detected_weight = (
-                                f"{weight} lb"
-                            )
-
-                            # Update GUI
-                            self.weight_label.configure(
-                                text=self.detected_weight,
-                                text_color=SUCCESS
-                            )
-
-                            self.setup_message.configure(
-                                text="Weight detected successfully.",
-                                text_color=SUCCESS
-                            )
-
-                            break
-
-                    if foundWeight:
-                        break
-
-                    print("No valid weight found.")
-                    self.setup_message.configure(
-                        text="No valid weight found."
-                    )
-
-            # Press Q to quit
-            elif key == ord("q"):
-
-                print("Closing camera...")
-                break
-
-
-        cameraFeed.release()
-        cv2.destroyAllWindows()
+        if cancelled and self.detected_weight is None:
+            self.setup_message.configure(
+                text="Weight scan cancelled.",
+                text_color=GRAY
+            )
 
     def apply_manual_weight(self):
         raw_value = self.manual_weight_entry.get().strip()
@@ -706,6 +963,7 @@ class RaiderTrainerApp(ctk.CTk):
              widget.destroy()
 
     def on_closing(self):
+        self.close_scanner(cancelled=False)
         self.stop_pose_tracking()
         self.destroy()
 
