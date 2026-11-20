@@ -1060,29 +1060,474 @@ class RaiderTrainerApp(ctk.CTk):
     def show_workout_completed(self):
         self.clear_screen()
 
-        panel = ctk.CTkFrame(self, fg_color="transparent")
-        panel.pack(expand=True)
+        self.top_bar(
+            "Workout Analytics",
+            self.show_dashboard
+        )
+
+        exercise = self.workout.get("exercise", "Workout")
+        weight_str = self.workout.get("weight", "0 lb")
+        target_sets = max(1, int(self.workout.get("sets", 1)))
+        target_reps_per_set = max(1, int(self.workout.get("reps", 1)))
+        planned_reps = target_sets * target_reps_per_set
+
+        correct = self.workout.get("correct", 0)
+        intermediate = self.workout.get("intermediate", 0)
+        wrong = self.workout.get("wrong", 0)
+        total_done = correct + intermediate + wrong
+
+        sets_skipped = self.workout.get("sets_skipped", 0)
+        ended_early = self.workout.get("ended_early", False)
+        duration_sec = max(1, int(self.workout.get("duration_seconds", 1)))
+        rep_feedback = self.workout.get("rep_feedback", [])
+
+        # Parse numeric weight and unit for total volume calculation
+        weight_parts = str(weight_str).split()
+        try:
+            unit_weight = float(weight_parts[0])
+        except (ValueError, IndexError):
+            unit_weight = 0.0
+        unit_label = weight_parts[1] if len(weight_parts) > 1 else "lb"
+
+        total_volume = unit_weight * total_done
+        formatted_volume = (
+            int(total_volume)
+            if total_volume.is_integer()
+            else round(total_volume, 2)
+        )
+
+        # Completion & weighted form accuracy metrics
+        completion_pct = min(
+            100,
+            round((total_done / planned_reps) * 100)
+        )
+        if total_done > 0:
+            form_score = round(
+                ((correct + 0.5 * intermediate) / total_done) * 100
+            )
+            form_score_text = f"{form_score}%"
+            avg_sec_per_rep = round(duration_sec / total_done, 1)
+            pace_text = f"{avg_sec_per_rep}s / rep"
+        else:
+            form_score = 0
+            form_score_text = "N/A"
+            pace_text = "No reps logged"
+
+        mins, secs = divmod(duration_sec, 60)
+        duration_text = f"{mins}m {secs:02d}s" if mins > 0 else f"{secs}s"
+
+        # Group rep feedback by set number
+        reps_by_set = {s: [] for s in range(1, target_sets + 1)}
+        for entry in rep_feedback:
+            s_num = entry.get("set_number", 1)
+            reps_by_set.setdefault(s_num, []).append(entry)
+
+        completed_sets_count = sum(
+            1 for s_num in range(1, target_sets + 1)
+            if len(reps_by_set.get(s_num, [])) >= target_reps_per_set
+        )
+
+        # Accurate status classification
+        if ended_early:
+            badge_text = "ENDED EARLY"
+            badge_bg = "#4B252A"
+            badge_color = RED
+            headline_text = "WORKOUT ENDED EARLY"
+            subtitle_text = (
+                f"Session stopped early after completing {total_done} of "
+                f"{planned_reps} planned reps ({completion_pct}%)."
+            )
+        elif sets_skipped > 0 or total_done < planned_reps:
+            badge_text = (
+                f"{sets_skipped} SET{'S' if sets_skipped != 1 else ''} SKIPPED"
+                if sets_skipped > 0
+                else "PARTIAL SESSION"
+            )
+            badge_bg = "#4C3D22"
+            badge_color = ORANGE
+            subtitle_text = (
+                f"Finished {completed_sets_count} of {target_sets} full sets "
+                f"({total_done}/{planned_reps} reps, {completion_pct}% completion)."
+            )
+        else:
+            badge_text = "FULL WORKOUT COMPLETED"
+            badge_bg = "#183A2D"
+            badge_color = SUCCESS
+            subtitle_text = (
+                f"Great job! All {target_sets} sets and {planned_reps} reps "
+                f"were completed."
+            )
+
+        scroll = ctk.CTkScrollableFrame(
+            self,
+            fg_color="transparent"
+        )
+        scroll.pack(
+            fill="both",
+            expand=True,
+            padx=45,
+            pady=(5, 25)
+        )
+
+        # -------------------------------------------------
+        # 1. HEADER & STATUS BANNER
+        # -------------------------------------------------
+        header_card = self.card(scroll)
+        header_card.pack(fill="x", pady=(0, 14))
+
+        header_top = ctk.CTkFrame(header_card, fg_color="transparent")
+        header_top.pack(fill="x", padx=25, pady=(20, 6))
 
         ctk.CTkLabel(
-            panel,
-            text="WORKOUT COMPLETED!",
-            font=("Arial", 28, "bold"),
-            text_color=GREEN
-        ).pack(pady=20)
+            header_top,
+            text=headline_text,
+            font=("Arial", 26, "bold"),
+            text_color=WHITE
+        ).pack(side="left")
 
         ctk.CTkLabel(
-            panel,
-            text="Great job! You completed all your sets.",
-            font=("Arial", 16)
-        ).pack(pady=10)
+            header_top,
+            text=f"  {badge_text}  ",
+            height=30,
+            corner_radius=8,
+            fg_color=badge_bg,
+            text_color=badge_color,
+            font=("Arial", 11, "bold")
+        ).pack(side="right")
+
+        ctk.CTkLabel(
+            header_card,
+            text=(
+                f"{exercise.upper()}  •  {weight_str}  •  "
+                f"Target: {target_sets} sets × {target_reps_per_set} reps"
+            ),
+            font=("Arial", 13, "bold"),
+            text_color=MINT
+        ).pack(anchor="w", padx=25, pady=(0, 4))
+
+        ctk.CTkLabel(
+            header_card,
+            text=subtitle_text,
+            font=("Arial", 14),
+            text_color=GRAY
+        ).pack(anchor="w", padx=25, pady=(0, 20))
+
+        # -------------------------------------------------
+        # 2. TOP KPI METRIC CARDS (4-COLUMN ROW)
+        # -------------------------------------------------
+        kpi_row = ctk.CTkFrame(scroll, fg_color="transparent")
+        kpi_row.pack(fill="x", pady=(0, 14))
+
+        score_color = (
+            SUCCESS if form_score >= 80
+            else (ORANGE if form_score >= 50 else RED)
+        ) if total_done > 0 else GRAY
+
+        comp_color = (
+            SUCCESS if completion_pct == 100
+            else (ORANGE if completion_pct >= 50 else RED)
+        )
+
+        kpis = [
+            (
+                "FORM SCORE",
+                form_score_text,
+                "Weighted accuracy",
+                score_color
+            ),
+            (
+                "COMPLETION",
+                f"{completion_pct}%",
+                f"{total_done} / {planned_reps} reps",
+                comp_color
+            ),
+            (
+                "TOTAL VOLUME",
+                f"{formatted_volume} {unit_label}",
+                f"@ {weight_str} per rep",
+                MINT
+            ),
+            (
+                "ACTIVE DURATION",
+                duration_text,
+                pace_text,
+                WHITE
+            )
+        ]
+
+        for idx, (title_txt, main_val, sub_txt, val_color) in enumerate(kpis):
+            kpi_card = self.card(kpi_row)
+            kpi_card.pack(
+                side="left",
+                fill="both",
+                expand=True,
+                padx=(0 if idx == 0 else 6, 0 if idx == len(kpis) - 1 else 6)
+            )
+
+            ctk.CTkLabel(
+                kpi_card,
+                text=title_txt,
+                font=("Arial", 11, "bold"),
+                text_color=GRAY
+            ).pack(anchor="w", padx=18, pady=(16, 4))
+
+            ctk.CTkLabel(
+                kpi_card,
+                text=main_val,
+                font=("Arial", 26, "bold"),
+                text_color=val_color
+            ).pack(anchor="w", padx=18)
+
+            ctk.CTkLabel(
+                kpi_card,
+                text=sub_txt,
+                font=("Arial", 12),
+                text_color=GRAY
+            ).pack(anchor="w", padx=18, pady=(2, 16))
+
+        # -------------------------------------------------
+        # 3. FORM QUALITY BREAKDOWN
+        # -------------------------------------------------
+        breakdown_card = self.card(scroll)
+        breakdown_card.pack(fill="x", pady=(0, 14))
+
+        ctk.CTkLabel(
+            breakdown_card,
+            text="REP QUALITY BREAKDOWN",
+            font=("Arial", 14, "bold"),
+            text_color=WHITE
+        ).pack(anchor="w", padx=25, pady=(18, 10))
+
+        quality_row = ctk.CTkFrame(breakdown_card, fg_color="transparent")
+        quality_row.pack(fill="x", padx=25, pady=(0, 18))
+
+        quality_items = [
+            ("CORRECT (100%)", correct, SUCCESS, "#183A2D"),
+            ("INTERMEDIATE (50%)", intermediate, ORANGE, "#3D311C"),
+            ("WRONG (0%)", wrong, RED, "#3D1F23")
+        ]
+
+        for idx, (q_label, q_count, q_color, q_bg) in enumerate(quality_items):
+            q_pct = (
+                round((q_count / total_done) * 100)
+                if total_done > 0
+                else 0
+            )
+            q_box = ctk.CTkFrame(
+                quality_row,
+                fg_color=q_bg,
+                corner_radius=12,
+                border_width=1,
+                border_color=BORDER
+            )
+            q_box.pack(
+                side="left",
+                fill="x",
+                expand=True,
+                padx=(0 if idx == 0 else 6, 0 if idx == 2 else 6)
+            )
+
+            ctk.CTkLabel(
+                q_box,
+                text=f"{q_count}  ({q_pct}%)",
+                font=("Arial", 20, "bold"),
+                text_color=q_color
+            ).pack(anchor="w", padx=18, pady=(12, 2))
+
+            ctk.CTkLabel(
+                q_box,
+                text=q_label,
+                font=("Arial", 11, "bold"),
+                text_color=WHITE
+            ).pack(anchor="w", padx=18, pady=(0, 12))
+
+        # -------------------------------------------------
+        # 4. SET-BY-SET & REP-BY-REP BREAKDOWN
+        # -------------------------------------------------
+        sets_card = self.card(scroll)
+        sets_card.pack(fill="x", pady=(0, 14))
+
+        ctk.CTkLabel(
+            sets_card,
+            text="SET-BY-SET PERFORMANCE",
+            font=("Arial", 14, "bold"),
+            text_color=WHITE
+        ).pack(anchor="w", padx=25, pady=(18, 10))
+
+        for s_num in range(1, target_sets + 1):
+            s_reps = reps_by_set.get(s_num, [])
+            s_done = len(s_reps)
+            s_corr = sum(
+                1 for r in s_reps if r.get("form_feedback") == "Correct"
+            )
+            s_inter = sum(
+                1 for r in s_reps if r.get("form_feedback") == "Intermediate"
+            )
+            s_wrong = sum(
+                1 for r in s_reps if r.get("form_feedback") == "Incorrect"
+            )
+
+            if s_done >= target_reps_per_set:
+                s_status = "COMPLETED"
+                s_status_color = SUCCESS
+            elif s_done > 0:
+                s_status = (
+                    "ENDED EARLY" if ended_early else "SKIPPED PARTIAL"
+                )
+                s_status_color = ORANGE
+            else:
+                s_status = (
+                    "NOT REACHED" if ended_early else "SKIPPED"
+                )
+                s_status_color = RED
+
+            s_score_txt = (
+                f"{round(((s_corr + 0.5 * s_inter) / s_done) * 100)}%"
+                if s_done > 0
+                else "--"
+            )
+
+            row_frame = ctk.CTkFrame(
+                sets_card,
+                fg_color=CARD_LIGHT,
+                corner_radius=10
+            )
+            row_frame.pack(fill="x", padx=25, pady=5)
+
+            top_line = ctk.CTkFrame(row_frame, fg_color="transparent")
+            top_line.pack(fill="x", padx=16, pady=(10, 4))
+
+            ctk.CTkLabel(
+                top_line,
+                text=(
+                    f"Set {s_num}  •  "
+                    f"{s_done} / {target_reps_per_set} reps  •  "
+                    f"Form Score: {s_score_txt}"
+                ),
+                font=("Arial", 13, "bold"),
+                text_color=WHITE
+            ).pack(side="left")
+
+            ctk.CTkLabel(
+                top_line,
+                text=s_status,
+                font=("Arial", 11, "bold"),
+                text_color=s_status_color
+            ).pack(side="right")
+
+            if s_done > 0:
+                rep_tokens = [
+                    f"Rep {r.get('rep_number')}: {r.get('form_feedback')}"
+                    for r in s_reps
+                ]
+                detail_str = (
+                    f"Correct: {s_corr} | Mid: {s_inter} | Wrong: {s_wrong}   —   "
+                    + ", ".join(rep_tokens)
+                )
+            else:
+                detail_str = "No repetitions recorded in this set."
+
+            ctk.CTkLabel(
+                row_frame,
+                text=detail_str,
+                font=("Arial", 12),
+                text_color=GRAY,
+                wraplength=920,
+                justify="left"
+            ).pack(anchor="w", padx=16, pady=(0, 10))
+
+        ctk.CTkFrame(sets_card, height=12, fg_color="transparent").pack()
+
+        # -------------------------------------------------
+        # 5. COACHING TAKEAWAY
+        # -------------------------------------------------
+        insight_card = self.card(scroll)
+        insight_card.pack(fill="x", pady=(0, 18))
+
+        if total_done == 0:
+            coaching_tip = (
+                "No reps were tracked during this session. Make sure to click "
+                "START POSE TRACKING and keep your shoulders, elbows, and wrists "
+                "inside the camera frame before starting your first rep."
+            )
+        elif ended_early or sets_skipped > 0:
+            coaching_tip = (
+                f"You completed {completion_pct}% of your planned volume with a "
+                f"{form_score}% form score. If fatigue cut the session short, "
+                f"try reducing your target sets or lowering the weight slightly "
+                f"next time to finish every set with clean form."
+            )
+        elif wrong > correct:
+            if exercise == "Bicep Curl":
+                coaching_tip = (
+                    "Several reps did not reach full range of motion. Lower the "
+                    "dumbbells until your arms are nearly straight (>150°) and curl "
+                    "all the way up (≤30°) without swinging your elbows."
+                )
+            else:
+                coaching_tip = (
+                    "Several reps stopped short of full overhead extension. Press "
+                    "the dumbbells smoothly until your elbows reach ≥160° at the top "
+                    "and lower under control below 125°."
+                )
+        elif intermediate >= correct:
+            coaching_tip = (
+                "Most of your reps landed in the Intermediate zone—you are close "
+                "to full range of motion. Pause briefly at peak contraction on "
+                "each rep to convert Intermediate reps into Correct reps."
+            )
+        else:
+            coaching_tip = (
+                f"Strong consistency across all {target_sets} sets ({form_score}% "
+                f"form score, {formatted_volume} {unit_label} total volume). You "
+                f"are ready to maintain this weight or progress by 2.5–5 {unit_label}."
+            )
+
+        ctk.CTkLabel(
+            insight_card,
+            text="SESSION TAKEAWAY",
+            font=("Arial", 12, "bold"),
+            text_color=MINT
+        ).pack(anchor="w", padx=25, pady=(16, 4))
+
+        ctk.CTkLabel(
+            insight_card,
+            text=coaching_tip,
+            font=("Arial", 13),
+            text_color=WHITE,
+            wraplength=940,
+            justify="left"
+        ).pack(anchor="w", padx=25, pady=(0, 18))
+
+        # -------------------------------------------------
+        # 6. NAVIGATION BUTTONS
+        # -------------------------------------------------
+        nav_row = ctk.CTkFrame(scroll, fg_color="transparent")
+        nav_row.pack(pady=(4, 15))
 
         self.button(
-            panel,
+            nav_row,
             "BACK TO DASHBOARD",
             self.show_dashboard,
-            width=250,
+            width=230,
             color=GREEN
-        ).pack(pady=20)
+        ).pack(side="left", padx=10)
+
+        history_btn = ctk.CTkButton(
+            nav_row,
+            text="WORKOUT HISTORY",
+            command=self.show_history,
+            width=230,
+            height=48,
+            corner_radius=12,
+            fg_color=CARD_LIGHT,
+            hover_color="#29342F",
+            border_width=1,
+            border_color=GREEN,
+            text_color=MINT,
+            font=("Arial", 14, "bold")
+        )
+        history_btn.pack(side="left", padx=10)
 
 
     def clear_screen(self):
@@ -2535,8 +2980,11 @@ class RaiderTrainerApp(ctk.CTk):
             "set_correct": 0,
             "set_intermediate": 0,
             "set_wrong": 0,
-            "rep_feedback" : [],
-            "completed" : False
+            "rep_feedback": [],
+            "completed": False,
+            "sets_skipped": 0,
+            "ended_early": False,
+            "start_time": time.time()
         }
 
         self.show_correct_form()
@@ -2801,7 +3249,7 @@ class RaiderTrainerApp(ctk.CTk):
             font=("Arial", 22, "bold"),
             text_color=WHITE
         ).pack(
-            pady=(28, 4)
+            pady=(22, 4)
         )
 
 
@@ -2825,7 +3273,7 @@ class RaiderTrainerApp(ctk.CTk):
         )
 
         self.rep_label.pack(
-            pady=(16, 4)
+            pady=(12, 4)
         )
 
 
@@ -2835,7 +3283,7 @@ class RaiderTrainerApp(ctk.CTk):
             font=("Arial", 13),
             text_color=GRAY
         ).pack(
-            pady=(0, 18)
+            pady=(0, 14)
         )
 
 
@@ -2851,7 +3299,7 @@ class RaiderTrainerApp(ctk.CTk):
         )
 
         self.form_status.pack(
-            pady=(0, 12)
+            pady=(0, 10)
         )
 
 
@@ -2865,7 +3313,7 @@ class RaiderTrainerApp(ctk.CTk):
         )
 
         self.pose_feedback_label.pack(
-            pady=(0, 18)
+            pady=(0, 14)
         )
 
 
@@ -2881,7 +3329,7 @@ class RaiderTrainerApp(ctk.CTk):
             text_color=WHITE,
             font=("Arial", 14, "bold")
         )
-        self.track_toggle_btn.pack(pady=(0, 22))
+        self.track_toggle_btn.pack(pady=(0, 14))
 
 
         stats_box = ctk.CTkFrame(
@@ -2892,7 +3340,7 @@ class RaiderTrainerApp(ctk.CTk):
         stats_box.pack(
             fill="x",
             padx=28,
-            pady=(0, 20)
+            pady=(0, 14)
         )
 
         ctk.CTkLabel(
@@ -2900,7 +3348,7 @@ class RaiderTrainerApp(ctk.CTk):
             text="CURRENT SET FORM",
             font=("Arial", 11, "bold"),
             text_color=GRAY
-        ).pack(pady=(12, 4))
+        ).pack(pady=(10, 4))
 
         self.set_stats_label = ctk.CTkLabel(
             stats_box,
@@ -2908,7 +3356,53 @@ class RaiderTrainerApp(ctk.CTk):
             font=("Arial", 13, "bold"),
             text_color=WHITE
         )
-        self.set_stats_label.pack(pady=(0, 12))
+        self.set_stats_label.pack(pady=(0, 10))
+
+
+        # Workout Flow Controls (Skip Set / End Workout)
+        self.end_confirm_pending = False
+
+        workout_actions_row = ctk.CTkFrame(
+            panel,
+            fg_color="transparent"
+        )
+        workout_actions_row.pack(
+            fill="x",
+            padx=28,
+            pady=(0, 16)
+        )
+
+        self.skip_set_btn = ctk.CTkButton(
+            workout_actions_row,
+            text="SKIP SET",
+            command=self.skip_current_set,
+            width=146,
+            height=42,
+            corner_radius=10,
+            fg_color=CARD_LIGHT,
+            hover_color="#29342F",
+            border_width=1,
+            border_color=BORDER,
+            text_color=MINT,
+            font=("Arial", 12, "bold")
+        )
+        self.skip_set_btn.pack(side="left", padx=(0, 6))
+
+        self.end_workout_btn = ctk.CTkButton(
+            workout_actions_row,
+            text="END WORKOUT",
+            command=self.confirm_end_workout,
+            width=146,
+            height=42,
+            corner_radius=10,
+            fg_color="#3D1F23",
+            hover_color="#542A30",
+            border_width=1,
+            border_color="#5E2D33",
+            text_color=RED,
+            font=("Arial", 12, "bold")
+        )
+        self.end_workout_btn.pack(side="right", padx=(6, 0))
 
 
         self.update_workout_labels()
@@ -2944,7 +3438,65 @@ class RaiderTrainerApp(ctk.CTk):
                     f"Wrong: {self.workout['set_wrong']}"
                 )
             )
+    def skip_current_set(self):
+        self.stop_pose_tracking(update_ui=False)
+        self.workout["sets_skipped"] = (
+            self.workout.get("sets_skipped", 0) + 1
+        )
 
+        if self.workout["current_set"] < self.workout["sets"]:
+            previous = (
+                self.workout["set_correct"],
+                self.workout["set_intermediate"],
+                self.workout["set_wrong"]
+            )
+
+            self.workout["current_set"] += 1
+            self.workout["current_rep"] = 0
+            self.workout["set_correct"] = 0
+            self.workout["set_intermediate"] = 0
+            self.workout["set_wrong"] = 0
+
+            self.show_rest(previous)
+        else:
+            self.finish_workout(ended_early=False)
+
+    def confirm_end_workout(self):
+        if not getattr(self, "end_confirm_pending", False):
+            self.end_confirm_pending = True
+            token = self.screen_token
+
+            if (
+                getattr(self, "end_workout_btn", None) is not None
+                and self.end_workout_btn.winfo_exists()
+            ):
+                self.end_workout_btn.configure(
+                    text="CONFIRM END?",
+                    fg_color=RED,
+                    hover_color="#C95760",
+                    text_color=BG
+                )
+
+            def reset_end_button():
+                if token != self.screen_token:
+                    return
+                self.end_confirm_pending = False
+                if (
+                    getattr(self, "end_workout_btn", None) is not None
+                    and self.end_workout_btn.winfo_exists()
+                ):
+                    self.end_workout_btn.configure(
+                        text="END WORKOUT",
+                        fg_color="#3D1F23",
+                        hover_color="#542A30",
+                        text_color=RED
+                    )
+
+            self.after(3000, reset_end_button)
+            return
+
+        self.end_confirm_pending = False
+        self.finish_workout(ended_early=True)
 
     def rep_completed(
         self,
@@ -3096,162 +3648,325 @@ class RaiderTrainerApp(ctk.CTk):
 
         self.clear_screen()
 
+        self.top_bar(
+            "Rest Period",
+            self.show_dashboard
+        )
+
         token = self.screen_token
 
-
+        # Previous set stats
         correct, intermediate, wrong = previous
+        set_total = correct + intermediate + wrong
+        set_score = (
+            round(((correct + 0.5 * intermediate) / set_total) * 100)
+            if set_total > 0
+            else 0
+        )
 
+        # Cumulative workout stats so far
+        workout_correct = self.workout.get("correct", 0)
+        workout_intermediate = self.workout.get("intermediate", 0)
+        workout_wrong = self.workout.get("wrong", 0)
+        workout_reps_done = (
+            workout_correct
+            + workout_intermediate
+            + workout_wrong
+        )
+        workout_target_reps = (
+            self.workout["sets"] * self.workout["reps"]
+        )
+        workout_score = (
+            round(
+                ((workout_correct + 0.5 * workout_intermediate) / workout_reps_done)
+                * 100
+            )
+            if workout_reps_done > 0
+            else 0
+        )
+
+        initial_rest = max(1, int(self.workout["rest"]))
+        timer_state = {
+            "remaining": initial_rest,
+            "total": initial_rest
+        }
 
         rest_card = self.card(self)
-
         rest_card.configure(
             width=760,
-            height=520
+            height=610
         )
-
         rest_card.pack(
-            expand=True
+            expand=True,
+            pady=(0, 15)
         )
-
         rest_card.pack_propagate(False)
 
-
         ctk.CTkLabel(
-
             rest_card,
-
-            text="REST",
-
-            font=("Arial", 30, "bold"),
-
+            text="REST & RECOVER",
+            font=("Arial", 26, "bold"),
             text_color=MINT
-
         ).pack(
-            pady=(45, 10)
+            pady=(22, 4)
         )
 
-
+        up_next_text = (
+            f"Up Next: Set {self.workout['current_set']} of {self.workout['sets']}  •  "
+            f"{self.workout['exercise']} ({self.workout['weight']} × {self.workout['reps']} reps)"
+        )
         ctk.CTkLabel(
-
             rest_card,
-
-            text=(
-                f"Next: Set "
-                f"{self.workout['current_set']} "
-                f"of "
-                f"{self.workout['sets']}"
-            ),
-
+            text=up_next_text,
             text_color=WHITE,
-
-            font=("Arial", 16, "bold")
-
-        ).pack()
-
+            font=("Arial", 14, "bold")
+        ).pack(
+            pady=(0, 10)
+        )
 
         timer_label = ctk.CTkLabel(
-
             rest_card,
-
-            text="",
-
-            font=("Arial", 65, "bold"),
-
+            text=str(timer_state["remaining"]),
+            font=("Arial", 60, "bold"),
             text_color=WHITE
         )
-
         timer_label.pack(
-            pady=(25, 5)
+            pady=(2, 0)
         )
 
+        subtitle_label = ctk.CTkLabel(
+            rest_card,
+            text="seconds remaining",
+            font=("Arial", 13),
+            text_color=GRAY
+        )
+        subtitle_label.pack(
+            pady=(0, 10)
+        )
+
+        progress_bar = ctk.CTkProgressBar(
+            rest_card,
+            width=440,
+            height=12,
+            corner_radius=6,
+            fg_color=CARD_LIGHT,
+            progress_color=GREEN
+        )
+        progress_bar.set(1.0)
+        progress_bar.pack(
+            pady=(0, 18)
+        )
+
+        # Previous Set Color-Coded Breakdown
+        ctk.CTkLabel(
+            rest_card,
+            text=f"PREVIOUS SET SUMMARY  •  SET FORM SCORE: {set_score}%",
+            font=("Arial", 11, "bold"),
+            text_color=GRAY
+        ).pack(
+            pady=(0, 6)
+        )
+
+        stats_row = ctk.CTkFrame(
+            rest_card,
+            fg_color="transparent"
+        )
+        stats_row.pack(
+            pady=(0, 14)
+        )
+
+        stat_items = [
+            ("CORRECT", correct, SUCCESS, "#183A2D"),
+            ("INTERMEDIATE", intermediate, ORANGE, "#3D311C"),
+            ("WRONG", wrong, RED, "#3D1F23")
+        ]
+
+        for label_text, count_val, accent_color, box_bg in stat_items:
+            stat_box = ctk.CTkFrame(
+                stats_row,
+                width=145,
+                height=68,
+                corner_radius=12,
+                fg_color=box_bg,
+                border_width=1,
+                border_color=BORDER
+            )
+            stat_box.pack(side="left", padx=8)
+            stat_box.pack_propagate(False)
+
+            ctk.CTkLabel(
+                stat_box,
+                text=str(count_val),
+                font=("Arial", 21, "bold"),
+                text_color=accent_color
+            ).pack(pady=(9, 0))
+
+            ctk.CTkLabel(
+                stat_box,
+                text=label_text,
+                font=("Arial", 10, "bold"),
+                text_color=WHITE
+            ).pack(pady=(0, 7))
+
+        # Total Workout Progress Banner
+        workout_banner = ctk.CTkFrame(
+            rest_card,
+            width=468,
+            height=64,
+            corner_radius=12,
+            fg_color=CARD_LIGHT,
+            border_width=1,
+            border_color=BORDER
+        )
+        workout_banner.pack(
+            pady=(0, 18)
+        )
+        workout_banner.pack_propagate(False)
 
         ctk.CTkLabel(
-
-            rest_card,
-
-            text="seconds remaining",
-
-            text_color=GRAY
-
-        ).pack()
-
-
-        stats = ctk.CTkLabel(
-
-            rest_card,
-
+            workout_banner,
             text=(
-                f"Previous Set\n\n"
-                f"Correct: {correct}     "
-                f"Intermediate: {intermediate}     "
-                f"Wrong: {wrong}"
+                f"TOTAL WORKOUT SO FAR  •  "
+                f"REPS: {workout_reps_done} / {workout_target_reps}  •  "
+                f"OVERALL SCORE: {workout_score}%"
             ),
+            font=("Arial", 12, "bold"),
+            text_color=MINT
+        ).pack(pady=(10, 2))
 
-            font=("Arial", 15),
-
+        ctk.CTkLabel(
+            workout_banner,
+            text=(
+                f"Total Correct: {workout_correct}   |   "
+                f"Total Intermediate: {workout_intermediate}   |   "
+                f"Total Wrong: {workout_wrong}"
+            ),
+            font=("Arial", 11),
             text_color=GRAY
-        )
+        ).pack(pady=(0, 8))
 
-        stats.pack(
-            pady=30
+        # Action Controls (-15s, Skip Rest, +15s)
+        controls_row = ctk.CTkFrame(
+            rest_card,
+            fg_color="transparent"
         )
+        controls_row.pack()
 
+        def render_timer():
+            rem = timer_state["remaining"]
+            tot = max(1, timer_state["total"])
+            timer_label.configure(text=str(rem))
+            progress_bar.set(max(0.0, min(1.0, rem / tot)))
+
+            if rem <= 5:
+                timer_label.configure(text_color=ORANGE)
+                subtitle_label.configure(
+                    text="Get ready for your next set!",
+                    text_color=ORANGE
+                )
+                progress_bar.configure(progress_color=ORANGE)
+            else:
+                timer_label.configure(text_color=WHITE)
+                subtitle_label.configure(
+                    text="seconds remaining",
+                    text_color=GRAY
+                )
+                progress_bar.configure(progress_color=GREEN)
+
+        def adjust_time(delta):
+            if token != self.screen_token:
+                return
+
+            timer_state["remaining"] += delta
+            if timer_state["remaining"] > timer_state["total"]:
+                timer_state["total"] = timer_state["remaining"]
+
+            if timer_state["remaining"] <= 0:
+                self.show_active_workout()
+                return
+
+            render_timer()
+
+        minus_btn = ctk.CTkButton(
+            controls_row,
+            text="-15s",
+            command=lambda: adjust_time(-15),
+            width=95,
+            height=46,
+            corner_radius=12,
+            fg_color=CARD_LIGHT,
+            hover_color="#29342F",
+            text_color=MINT,
+            font=("Arial", 14, "bold")
+        )
+        minus_btn.pack(side="left", padx=8)
 
         self.button(
-
-            rest_card,
-
+            controls_row,
             "SKIP REST",
-
             self.show_active_workout,
+            width=210
+        ).pack(side="left", padx=8)
 
-            width=220
-
-        ).pack()
-
-
-        def countdown(seconds):
-
-            if token != self.screen_token:
-
-                return
-
-
-            timer_label.configure(
-                text=str(seconds)
-            )
-
-
-            if seconds <= 0:
-
-                self.show_active_workout()
-
-                return
-
-
-            self.after(
-
-                1000,
-
-                lambda:
-                    countdown(
-                        seconds - 1
-                    )
-            )
-
-
-        countdown(
-            self.workout["rest"]
+        plus_btn = ctk.CTkButton(
+            controls_row,
+            text="+15s",
+            command=lambda: adjust_time(15),
+            width=95,
+            height=46,
+            corner_radius=12,
+            fg_color=CARD_LIGHT,
+            hover_color="#29342F",
+            text_color=MINT,
+            font=("Arial", 14, "bold")
         )
+        plus_btn.pack(side="left", padx=8)
+
+        def tick():
+            if token != self.screen_token:
+                return
+
+            if timer_state["remaining"] <= 0:
+                self.show_active_workout()
+                return
+
+            render_timer()
+            timer_state["remaining"] -= 1
+
+            self.after(1000, tick)
+
+        tick()
 
 
     # =====================================================
     # WORKOUT FINISHED
     # =====================================================
 
-    def finish_workout(self):
-        self.stop_pose_tracking()
-        self.workout["completed"] = True
+    def finish_workout(self, ended_early=False):
+        self.stop_pose_tracking(update_ui=False)
+
+        correct = self.workout.get("correct", 0)
+        intermediate = self.workout.get("intermediate", 0)
+        wrong = self.workout.get("wrong", 0)
+        total_done = correct + intermediate + wrong
+        planned_reps = self.workout["sets"] * self.workout["reps"]
+        sets_skipped = self.workout.get("sets_skipped", 0)
+        duration_seconds = max(
+            1,
+            int(time.time() - self.workout.get("start_time", time.time()))
+        )
+
+        is_full_completion = (
+            not ended_early
+            and sets_skipped == 0
+            and total_done >= planned_reps
+        )
+
+        self.workout["ended_early"] = ended_early
+        self.workout["sets_skipped"] = sets_skipped
+        self.workout["duration_seconds"] = duration_seconds
+        self.workout["completed"] = is_full_completion
+
         self.save_current_rep()
 
         record = next(
@@ -3263,11 +3978,13 @@ class RaiderTrainerApp(ctk.CTk):
         )
 
         if record is not None:
-            record["completed"] = True
+            record["completed"] = is_full_completion
+            record["ended_early"] = ended_early
+            record["sets_skipped"] = sets_skipped
+            record["duration_seconds"] = duration_seconds
             self.save_exercise_history()
 
         self.show_workout_completed()
-
     # =====================================================
     # SUMMARY
     # =====================================================
@@ -3461,20 +4178,14 @@ class RaiderTrainerApp(ctk.CTk):
 
 
         scroll = ctk.CTkScrollableFrame(
-
             self,
-
             fg_color="transparent"
         )
 
         scroll.pack(
-
             fill="both",
-
             expand=True,
-
             padx=50,
-
             pady=25
         )
 
@@ -3495,93 +4206,79 @@ class RaiderTrainerApp(ctk.CTk):
             return
 
 
-        for workout in reversed(
-            user_history
-        ):
+        for workout in reversed(user_history):
 
-            history_card = self.card(
-                scroll
-            )
-
+            history_card = self.card(scroll)
             history_card.pack(
-
                 fill="x",
-
                 pady=8
             )
 
-
-            total = (
-
-                workout["correct"]
-
-                + workout["intermediate"]
-
-                + workout["wrong"]
-            )
-
+            correct = workout.get("correct", 0)
+            intermediate = workout.get("intermediate", 0)
+            wrong = workout.get("wrong", 0)
+            total = correct + intermediate + wrong
 
             if total:
-
                 score = round(
-
-                    workout["correct"]
-
-                    /
-                    total
-
-                    *
-                    100
+                    ((correct + 0.5 * intermediate) / total) * 100
                 )
-
             else:
-
                 score = 0
 
+            if workout.get("ended_early"):
+                hist_badge = "ENDED EARLY"
+                hist_badge_color = RED
+            elif workout.get("sets_skipped", 0) > 0:
+                hist_badge = f"{workout['sets_skipped']} SET(S) SKIPPED"
+                hist_badge_color = ORANGE
+            elif workout.get("completed", True):
+                hist_badge = "COMPLETED"
+                hist_badge_color = SUCCESS
+            else:
+                hist_badge = "INCOMPLETE"
+                hist_badge_color = ORANGE
 
-            ctk.CTkLabel(
-
+            hist_top = ctk.CTkFrame(
                 history_card,
-
-                text=workout["exercise"],
-
-                font=("Arial", 18, "bold"),
-
-                text_color=WHITE
-
-            ).pack(
-                anchor="w",
+                fg_color="transparent"
+            )
+            hist_top.pack(
+                fill="x",
                 padx=20,
                 pady=(16, 4)
             )
 
+            ctk.CTkLabel(
+                hist_top,
+                text=workout["exercise"],
+                font=("Arial", 18, "bold"),
+                text_color=WHITE
+            ).pack(side="left")
+
+            ctk.CTkLabel(
+                hist_top,
+                text=hist_badge,
+                font=("Arial", 11, "bold"),
+                text_color=hist_badge_color
+            ).pack(side="right")
+
+            planned_reps = workout.get("sets", 1) * workout.get("reps", 1)
 
             details = (
-
                 f"{workout['date']} • "
-
                 f"{workout['weight']} • "
-
-                f"{workout['sets']} sets × "
-
-                f"{workout['reps']} reps • "
-
+                f"{total}/{planned_reps} reps "
+                f"({workout['sets']} sets × {workout['reps']} reps) • "
                 f"{workout['rest']} sec rest • "
-
                 f"Form Score: {score}%"
             )
 
-
             ctk.CTkLabel(
-
                 history_card,
-
                 text=details,
-
                 text_color=GRAY,
-
                 font=("Arial", 13)
-
             ).pack(
                 anchor="w",
                 padx=20,
