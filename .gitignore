@@ -216,3 +216,11 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# RaiderTrainer runtime data & model weights
+data/
+*.pt
+
+# Editor / OS clutter
+.vscode/
+Thumbs.db
