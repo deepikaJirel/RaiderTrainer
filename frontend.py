@@ -11,7 +11,9 @@ import random
 import string
 import json
 import re
-
+import hashlib
+import hmac
+import secrets
 
 # =========================================================
 # RAIDERTRAINER COLORS
@@ -125,6 +127,33 @@ class RaiderTrainerApp(ctk.CTk):
 
         with open(self.users_file, "w", encoding="utf-8") as file:
             json.dump(self.users, file, indent=4)
+
+    def hash_password(self, password):
+        salt = secrets.token_hex(16)
+        digest = hashlib.sha256(
+            f"{salt}:{password}".encode("utf-8")
+        ).hexdigest()
+        return f"{salt}${digest}"
+
+    def verify_password(self, stored_password, provided_password):
+        if not stored_password or not provided_password:
+            return False
+
+        if "$" in stored_password:
+            salt, expected_digest = stored_password.split("$", 1)
+            candidate_digest = hashlib.sha256(
+                f"{salt}:{provided_password}".encode("utf-8")
+            ).hexdigest()
+            return hmac.compare_digest(
+                expected_digest,
+                candidate_digest
+            )
+
+        # Fallback for any legacy plaintext account in local users.json
+        return hmac.compare_digest(
+            stored_password,
+            provided_password
+        )
 
     def load_history(self):
         if self.history_file.exists():
@@ -2004,86 +2033,88 @@ class RaiderTrainerApp(ctk.CTk):
 
     def login(self):
 
-        username = self.username_entry.get().strip()
+        username = (
+            self.username_entry
+            .get()
+            .strip()
+        )
 
-        password = self.password_entry.get()
+        password = (
+            self.password_entry
+            .get()
+        )
+
+
+        if (
+            not username
+            or not password
+        ):
+            self.login_message.configure(
+                text="Enter both username and password.",
+                text_color=RED
+            )
+            return
 
 
         if username not in self.users:
-
             self.login_message.configure(
-                text="Incorrect username or password."
+                text="Account not found.",
+                text_color=RED
             )
-
             return
 
 
         user = self.users[username]
 
 
-        if user["locked"]:
-
+        if user.get("locked", False):
             self.login_message.configure(
-                text="This account is locked."
+                text="Account locked. Contact an admin.",
+                text_color=RED
             )
-
             return
 
 
-        if password != user["password"]:
+        if not self.verify_password(
+            user.get("password", ""),
+            password
+        ):
+            user["attempts"] = (
+                user.get("attempts", 0) + 1
+            )
 
-            # Admin never gets locked
+            remaining = 3 - user["attempts"]
 
-            if user["role"] != "admin":
-
-                user["attempts"] += 1
-
-                attempts_left = (
-                    3 - user["attempts"]
-                )
-
-
-                if user["attempts"] >= 3:
-
-                    user["locked"] = True
-                    self.save_users()
-
-                    self.login_message.configure(
-                        text="Account locked after 3 failed attempts."
-                    )
-
-                else:
-
-                    self.save_users()
-
-                    self.login_message.configure(
-                        text=(
-                            f"Incorrect password. "
-                            f"{attempts_left} attempt(s) remaining."
-                        )
-                    )
-
-            else:
-
+            if remaining <= 0:
+                user["locked"] = True
+                self.save_users()
                 self.login_message.configure(
-                    text="Incorrect username or password."
+                    text="Account locked after 3 failed attempts.",
+                    text_color=RED
                 )
-
+            else:
+                self.save_users()
+                self.login_message.configure(
+                    text=f"Incorrect password. {remaining} attempt(s) remaining.",
+                    text_color=RED
+                )
             return
 
 
         user["attempts"] = 0
-        
-        self.save_users()
 
+        if "$" not in user.get("password", ""):
+            user["password"] = self.hash_password(password)
+
+        self.save_users()
         self.current_user = username
 
-        if user["role"] == "admin":
 
+        if user.get("role") == "admin":
             self.show_admin()
-
+        elif user.get("must_change_password", False):
+            self.show_change_password(forced=True)
         else:
-
             self.show_dashboard()
 
 
@@ -2311,16 +2342,11 @@ class RaiderTrainerApp(ctk.CTk):
 
 
         self.users[username] = {
-
-            "password": password,
-
+            "password": self.hash_password(password),
             "role": "user",
-
             "locked": False,
-
             "attempts": 0
         }
-
         self.save_users()
 
         self.current_user = username
@@ -2332,367 +2358,462 @@ class RaiderTrainerApp(ctk.CTk):
     # DASHBOARD
     # =====================================================
 
+    def show_change_password(self, forced=False):
+        self.clear_screen()
+
+        if forced:
+            self.top_bar(
+                "Password Reset Required",
+                self.show_login
+            )
+        else:
+            self.top_bar(
+                "Change Password",
+                self.show_dashboard
+            )
+
+        card = self.card(self)
+        card.configure(
+            width=520,
+            height=500
+        )
+        card.pack(
+            expand=True,
+            pady=(10, 30)
+        )
+        card.pack_propagate(False)
+
+        title_text = (
+            "SET YOUR NEW PASSWORD"
+            if forced
+            else "CHANGE ACCOUNT PASSWORD"
+        )
+        subtitle_text = (
+            "An administrator reset your password. Enter your temporary\n"
+            "password and choose a new personal password to continue."
+            if forced
+            else "Enter your current password and choose a new password."
+        )
+
+        ctk.CTkLabel(
+            card,
+            text=title_text,
+            font=("Arial", 22, "bold"),
+            text_color=WHITE
+        ).pack(pady=(28, 6))
+
+        ctk.CTkLabel(
+            card,
+            text=subtitle_text,
+            font=("Arial", 13),
+            text_color=ORANGE if forced else GRAY,
+            justify="center"
+        ).pack(pady=(0, 20))
+
+        self.current_pw_entry = ctk.CTkEntry(
+            card,
+            placeholder_text="Current / Temporary Password",
+            show="*",
+            width=360,
+            height=44,
+            corner_radius=10,
+            fg_color=CARD_LIGHT,
+            border_color=BORDER,
+            text_color=WHITE
+        )
+        self.current_pw_entry.pack(pady=8)
+
+        self.new_pw_entry = ctk.CTkEntry(
+            card,
+            placeholder_text="New Password (8+ chars, upper, lower, number, symbol)",
+            show="*",
+            width=360,
+            height=44,
+            corner_radius=10,
+            fg_color=CARD_LIGHT,
+            border_color=BORDER,
+            text_color=WHITE
+        )
+        self.new_pw_entry.pack(pady=8)
+
+        self.confirm_pw_entry = ctk.CTkEntry(
+            card,
+            placeholder_text="Confirm New Password",
+            show="*",
+            width=360,
+            height=44,
+            corner_radius=10,
+            fg_color=CARD_LIGHT,
+            border_color=BORDER,
+            text_color=WHITE
+        )
+        self.confirm_pw_entry.pack(pady=8)
+
+        self.change_pw_message = ctk.CTkLabel(
+            card,
+            text="",
+            font=("Arial", 12, "bold"),
+            text_color=RED,
+            wraplength=380,
+            justify="center"
+        )
+        self.change_pw_entry_forced = forced
+        self.change_pw_message.pack(pady=(10, 12))
+
+        self.button(
+            card,
+            "UPDATE PASSWORD",
+            self.update_user_password,
+            width=260,
+            color=GREEN
+        ).pack(pady=(4, 16))
+
+    def update_user_password(self):
+        username = self.current_user
+        if not username or username not in self.users:
+            self.show_login()
+            return
+
+        current_pw = self.current_pw_entry.get()
+        new_pw = self.new_pw_entry.get()
+        confirm_pw = self.confirm_pw_entry.get()
+
+        if not current_pw or not new_pw or not confirm_pw:
+            self.change_pw_message.configure(
+                text="Please fill in all password fields.",
+                text_color=RED
+            )
+            return
+
+        user = self.users[username]
+
+        if not self.verify_password(
+            user.get("password", ""),
+            current_pw
+        ):
+            self.change_pw_message.configure(
+                text="Current password is incorrect.",
+                text_color=RED
+            )
+            return
+
+        if new_pw != confirm_pw:
+            self.change_pw_message.configure(
+                text="New passwords do not match.",
+                text_color=RED
+            )
+            return
+
+        if self.verify_password(
+            user.get("password", ""),
+            new_pw
+        ):
+            self.change_pw_message.configure(
+                text="New password must be different from your current password.",
+                text_color=RED
+            )
+            return
+
+        if (
+            len(new_pw) < 8
+            or not any(c.islower() for c in new_pw)
+            or not any(c.isupper() for c in new_pw)
+            or not any(c.isdigit() for c in new_pw)
+            or not any(not c.isalnum() for c in new_pw)
+        ):
+            self.change_pw_message.configure(
+                text=(
+                    "Password must be at least 8 characters with uppercase, "
+                    "lowercase, a number, and a special symbol."
+                ),
+                text_color=RED
+            )
+            return
+
+        user["password"] = self.hash_password(new_pw)
+        user["must_change_password"] = False
+        user["attempts"] = 0
+        self.save_users()
+
+        self.show_dashboard()
+
     def show_dashboard(self):
 
         self.clear_screen()
 
 
-        # TOP AREA
-
-        top = ctk.CTkFrame(
+        header = ctk.CTkFrame(
             self,
             fg_color="transparent"
         )
 
-        top.pack(
+        header.pack(
             fill="x",
-            padx=40,
-            pady=(30, 15)
+            padx=50,
+            pady=(28, 12)
+        )
+
+
+        left_header = ctk.CTkFrame(
+            header,
+            fg_color="transparent"
+        )
+
+        left_header.pack(
+            side="left"
         )
 
 
         ctk.CTkLabel(
-
-            top,
-
-            text=f"Welcome, {self.current_user}",
-
-            font=("Arial", 30, "bold"),
-
+            left_header,
+            text=f"Welcome back, {self.current_user}",
+            font=("Arial", 28, "bold"),
             text_color=WHITE
-
-        ).pack(side="left")
-
-
-        logout = ctk.CTkButton(
-
-            top,
-
-            text="Log Out",
-
-            command=self.logout,
-
-            width=100,
-
-            fg_color=CARD_LIGHT,
-
-            hover_color="#4A2528",
-
-            text_color=RED
-        )
-
-        logout.pack(side="right")
-
-
-        history_button = ctk.CTkButton(
-
-            top,
-
-            text="History",
-
-            command=self.show_history,
-
-            width=100,
-
-            fg_color=CARD_LIGHT,
-
-            hover_color="#29342F",
-
-            text_color=MINT
-        )
-
-        history_button.pack(
-            side="right",
-            padx=10
+        ).pack(
+            anchor="w"
         )
 
 
         ctk.CTkLabel(
-
-            self,
-
-            text="Choose an exercise to begin training.",
-
-            font=("Arial", 15),
-
+            left_header,
+            text="Track your exercises, form score, and workout history.",
+            font=("Arial", 14),
             text_color=GRAY
-
         ).pack(
             anchor="w",
-            padx=40
+            pady=(4, 0)
         )
 
 
-        # STATUS CARDS
-
-        stats = ctk.CTkFrame(
-            self,
+        right_header = ctk.CTkFrame(
+            header,
             fg_color="transparent"
         )
 
-        stats.pack(
-            fill="x",
-            padx=35,
-            pady=25
+        right_header.pack(
+            side="right"
         )
-        
+
+
+        change_pw_btn = ctk.CTkButton(
+            right_header,
+            text="Change Password",
+            command=self.show_change_password,
+            width=165,
+            height=42,
+            corner_radius=10,
+            fg_color=CARD_LIGHT,
+            hover_color="#29342F",
+            border_width=1,
+            border_color=BORDER,
+            text_color=MINT,
+            font=("Arial", 13, "bold")
+        )
+
+        change_pw_btn.pack(
+            side="left",
+            padx=(0, 10)
+        )
+
+
+        logout_btn = ctk.CTkButton(
+            right_header,
+            text="Log Out",
+            command=self.show_welcome,
+            width=120,
+            height=42,
+            corner_radius=10,
+            fg_color="#3D1F23",
+            hover_color="#542A30",
+            border_width=1,
+            border_color="#5E2D33",
+            text_color=RED,
+            font=("Arial", 13, "bold")
+        )
+
+        logout_btn.pack(
+            side="left"
+        )
+
+
+        # USER METRICS SUMMARY ROW
+
         user_history = [
             workout for workout in self.history
             if workout.get("username") == self.current_user
         ]
 
+        total_workouts = len(user_history)
+
         total_correct = sum(
             workout.get("correct", 0)
-            for workout in self.history
+            for workout in user_history
+        )
+
+        total_intermediate = sum(
+            workout.get("intermediate", 0)
+            for workout in user_history
         )
 
         total_reps = sum(
             workout.get("correct", 0)
             + workout.get("intermediate", 0)
             + workout.get("wrong", 0)
-            for workout in self.history
+            for workout in user_history
         )
-        
+
         if total_reps > 0:
-            form_score_text = f"{round(total_correct / total_reps * 100)}%"
+            form_score_text = (
+                f"{round(((total_correct + 0.5 * total_intermediate) / total_reps) * 100)}%"
+            )
         else:
             form_score_text = "--"
 
-        workout_count = len(user_history)
-        
-        
-        self.stat_card(
-            stats,
-            "WORKOUTS",
-            str(len(user_history))
-        )
 
-
-        self.stat_card(
-            stats,
-            "FORM SCORE",
-            form_score_text
-        )
-
-        self.stat_card(
-            stats,
-            "STREAK",
-            "0 DAYS"
-        )
-
-
-        ctk.CTkLabel(
-
-            self,
-
-            text="EXERCISES",
-
-            font=("Arial", 20, "bold"),
-
-            text_color=WHITE
-
-        ).pack(
-            anchor="w",
-            padx=40,
-            pady=(10, 10)
-        )
-
-
-        exercise_container = ctk.CTkFrame(
+        stats_row = ctk.CTkFrame(
             self,
             fg_color="transparent"
         )
 
-        exercise_container.pack(
-            fill="both",
-            expand=True,
-            padx=35,
-            pady=(0, 35)
-        )
-
-
-        self.exercise_card(
-
-            exercise_container,
-
-            "BICEP CURL",
-
-            "Train your biceps while monitoring arm movement.",
-
-            lambda:
-                self.show_workout_setup(
-                    "Bicep Curl"
-                )
-
-        ).pack(
-            side="left",
-            fill="both",
-            expand=True,
-            padx=7
-        )
-
-
-        self.exercise_card(
-
-            exercise_container,
-
-            "SHOULDER PRESS",
-
-            "Train your shoulders while monitoring posture.",
-
-            lambda:
-                self.show_workout_setup(
-                    "Shoulder Press"
-                )
-
-        ).pack(
-            side="left",
-            fill="both",
-            expand=True,
-            padx=7
-        )
-
-
-    def stat_card(
-        self,
-        parent,
-        title,
-        value
-    ):
-
-        card = self.card(parent)
-
-        card.pack(
-            side="left",
+        stats_row.pack(
             fill="x",
+            padx=50,
+            pady=(8, 18)
+        )
+
+
+        metrics = [
+            ("WORKOUTS COMPLETED", str(total_workouts), MINT),
+            ("TOTAL REPS TRACKED", str(total_reps), WHITE),
+            ("OVERALL FORM SCORE", form_score_text, SUCCESS)
+        ]
+
+
+        for idx, (label_txt, value_txt, accent_color) in enumerate(metrics):
+            metric_card = self.card(stats_row)
+            metric_card.pack(
+                side="left",
+                fill="both",
+                expand=True,
+                padx=(0 if idx == 0 else 8, 0 if idx == 2 else 8)
+            )
+
+            ctk.CTkLabel(
+                metric_card,
+                text=label_txt,
+                font=("Arial", 11, "bold"),
+                text_color=GRAY
+            ).pack(
+                anchor="w",
+                padx=22,
+                pady=(18, 4)
+            )
+
+            ctk.CTkLabel(
+                metric_card,
+                text=value_txt,
+                font=("Arial", 30, "bold"),
+                text_color=accent_color
+            ).pack(
+                anchor="w",
+                padx=22,
+                pady=(0, 18)
+            )
+
+
+        # PRIMARY ACTION CARDS
+
+        cards_row = ctk.CTkFrame(
+            self,
+            fg_color="transparent"
+        )
+
+        cards_row.pack(
+            fill="both",
             expand=True,
-            padx=6
+            padx=50,
+            pady=(4, 40)
         )
 
 
-        ctk.CTkLabel(
-
-            card,
-
-            text=title,
-
-            font=("Arial", 11, "bold"),
-
-            text_color=GRAY
-
-        ).pack(
-            anchor="w",
-            padx=20,
-            pady=(18, 5)
-        )
-
-
-        ctk.CTkLabel(
-
-            card,
-
-            text=value,
-
-            font=("Arial", 25, "bold"),
-
-            text_color=MINT
-
-        ).pack(
-            anchor="w",
-            padx=20,
-            pady=(0, 18)
-        )
+        actions = [
+            (
+                "BICEP CURL",
+                "Configure weight, sets, and reps, then launch live AI bicep curl form tracking.",
+                "START BICEP CURL",
+                lambda: self.show_workout_setup("Bicep Curl"),
+                GREEN
+            ),
+            (
+                "SHOULDER PRESS",
+                "Configure weight, sets, and reps, then launch live AI shoulder press form tracking.",
+                "START SHOULDER PRESS",
+                lambda: self.show_workout_setup("Shoulder Press"),
+                GREEN
+            ),
+            (
+                "WORKOUT HISTORY",
+                "Review past workout logs, rep breakdowns, completion status, and form scores.",
+                "VIEW HISTORY",
+                self.show_history,
+                CARD_LIGHT
+            )
+        ]
 
 
-    def exercise_card(
-        self,
-        parent,
-        title,
-        description,
-        command
-    ):
+        for idx, (title_txt, desc_txt, btn_txt, cmd, btn_color) in enumerate(actions):
+            action_card = self.card(cards_row)
+            action_card.pack(
+                side="left",
+                fill="both",
+                expand=True,
+                padx=(0 if idx == 0 else 8, 0 if idx == 2 else 8)
+            )
 
-        card = self.card(parent)
+            ctk.CTkLabel(
+                action_card,
+                text=title_txt,
+                font=("Arial", 20, "bold"),
+                text_color=WHITE
+            ).pack(
+                anchor="w",
+                padx=24,
+                pady=(26, 8)
+            )
 
+            ctk.CTkLabel(
+                action_card,
+                text=desc_txt,
+                font=("Arial", 13),
+                text_color=GRAY,
+                wraplength=260,
+                justify="left"
+            ).pack(
+                anchor="w",
+                padx=24,
+                pady=(0, 24)
+            )
 
-        ctk.CTkLabel(
+            btn = ctk.CTkButton(
+                action_card,
+                text=btn_txt,
+                command=cmd,
+                height=46,
+                corner_radius=12,
+                fg_color=btn_color,
+                hover_color=GREEN_HOVER if btn_color == GREEN else "#29342F",
+                border_width=0 if btn_color == GREEN else 1,
+                border_color=BORDER,
+                text_color=WHITE if btn_color == GREEN else MINT,
+                font=("Arial", 13, "bold")
+            )
 
-            card,
-
-            text="UPPER BODY",
-
-            width=110,
-            height=28,
-
-            corner_radius=10,
-
-            fg_color="#183A2D",
-
-            text_color=MINT,
-
-            font=("Arial", 10, "bold")
-
-        ).pack(
-            anchor="w",
-            padx=25,
-            pady=(30, 15)
-        )
-
-
-        ctk.CTkLabel(
-
-            card,
-
-            text=title,
-
-            font=("Arial", 24, "bold"),
-
-            text_color=WHITE
-
-        ).pack(
-            anchor="w",
-            padx=25
-        )
-
-
-        ctk.CTkLabel(
-
-            card,
-
-            text=description,
-
-            font=("Arial", 14),
-
-            text_color=GRAY,
-
-            wraplength=350,
-
-            justify="left"
-
-        ).pack(
-            anchor="w",
-            padx=25,
-            pady=(8, 25)
-        )
-
-
-        self.button(
-
-            card,
-
-            "SELECT EXERCISE",
-
-            command,
-
-            width=190
-
-        ).pack(
-            anchor="w",
-            padx=25
-        )
-
-
-        return card
+            btn.pack(
+                side="bottom",
+                fill="x",
+                padx=24,
+                pady=24
+            )
 
 
     # =====================================================
@@ -4404,7 +4525,7 @@ class RaiderTrainerApp(ctk.CTk):
 
         for username, user in self.users.items():
 
-            if user["role"] == "admin":
+            if user.get("role") == "admin":
 
                 continue
 
@@ -4453,7 +4574,7 @@ class RaiderTrainerApp(ctk.CTk):
             )
 
 
-            if user["locked"]:
+            if user.get("locked", False):
 
                 status = "LOCKED"
 
@@ -4625,28 +4746,49 @@ class RaiderTrainerApp(ctk.CTk):
         username
     ):
 
-        password = (
-            self.generate_password()
+        if username not in self.users:
+            return
+
+
+        alphabet = (
+            string.ascii_letters
+            + string.digits
+            + "!@#$%"
         )
 
+        while True:
+            new_password = "".join(
+                secrets.choice(alphabet)
+                for _ in range(12)
+            )
+            if (
+                any(c.islower() for c in new_password)
+                and any(c.isupper() for c in new_password)
+                and any(c.isdigit() for c in new_password)
+                and any(c in "!@#$%" for c in new_password)
+            ):
+                break
 
-        self.users[
-            username
-        ]["password"] = password
 
-        self.users[username]["locked"] = False
+        self.users[username]["password"] = (
+            self.hash_password(new_password)
+        )
         self.users[username]["attempts"] = 0
-
+        self.users[username]["locked"] = False
+        self.users[username]["must_change_password"] = True
         self.save_users()
 
-        self.admin_message.configure(
 
-            text=(
-                f"New password for "
-                f"{username}: "
-                f"{password}"
+        self.show_admin()
+
+        if (
+            getattr(self, "admin_message", None) is not None
+            and self.admin_message.winfo_exists()
+        ):
+            self.admin_message.configure(
+                text=f"New password for {username}: {new_password}",
+                text_color=SUCCESS
             )
-        )
 
 
     # =====================================================
