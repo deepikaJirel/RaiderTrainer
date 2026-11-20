@@ -1,0 +1,20 @@
+{
+    "daanmaan": {
+        "password": "GibGabGib00!",
+        "role": "user",
+        "locked": false,
+        "attempts": 0
+    },
+    "adminmin": {
+        "password": "GabGibGab00!",
+        "role": "user",
+        "locked": false,
+        "attempts": 0
+    },
+    "alternte": {
+        "password": "TestTest00!!",
+        "role": "user",
+        "locked": false,
+        "attempts": 0
+    }
+}
