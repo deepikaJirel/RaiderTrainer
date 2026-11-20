@@ -611,16 +611,30 @@ class RaiderTrainerApp(ctk.CTk):
         return angle
 
 
+    def toggle_pose_tracking(self):
+        if self.pose_tracking_active:
+            self.stop_pose_tracking(update_ui=True)
+        else:
+            self.start_pose_tracking()
+
     def start_pose_tracking(self):
-        if self.workout["exercise"] not in ( 
+        if self.workout["exercise"] not in (
             "Bicep Curl",
             "Shoulder Press"
-            ):
+        ):
             self.form_status.configure(
                 text="POSE TRACKING NOT CONFIGURED",
+                fg_color="#4C3D22",
                 text_color=ORANGE
             )
             return
+
+        if getattr(self, "track_toggle_btn", None) is not None:
+            self.track_toggle_btn.configure(
+                text="STARTING CAMERA...",
+                state="disabled"
+            )
+            self.update_idletasks()
 
         try:
             if self.pose_model is None:
@@ -629,21 +643,28 @@ class RaiderTrainerApp(ctk.CTk):
             self.camera_feed = cv2.VideoCapture(
                 0,
                 cv2.CAP_DSHOW
-                )
+            )
 
             if not self.camera_feed.isOpened():
-                self.camera_feed.release()
-                self.camera_feed = None
+                self.stop_pose_tracking(update_ui=False)
 
                 self.form_status.configure(
                     text="CAMERA NOT AVAILABLE",
+                    fg_color="#4B252A",
                     text_color=RED
                 )
+                if getattr(self, "track_toggle_btn", None) is not None:
+                    self.track_toggle_btn.configure(
+                        text="START POSE TRACKING",
+                        state="normal",
+                        fg_color=GREEN,
+                        hover_color=GREEN_HOVER,
+                        text_color=WHITE
+                    )
                 return
-            
+
             self.camera_feed.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
             self.camera_feed.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-
 
             self.pose_state = "down"
             self.lowest_left_angle = 180
@@ -651,44 +672,143 @@ class RaiderTrainerApp(ctk.CTk):
             self.tracking_start_time = time.time()
             self.pose_tracking_active = True
 
+            if getattr(self, "track_toggle_btn", None) is not None:
+                self.track_toggle_btn.configure(
+                    text="STOP POSE TRACKING",
+                    state="normal",
+                    fg_color="#4A2528",
+                    hover_color="#633034",
+                    text_color=RED
+                )
+
+            if getattr(self, "camera_badge", None) is not None:
+                self.camera_badge.configure(
+                    text="● LIVE",
+                    text_color=SUCCESS
+                )
+
             self.form_status.configure(
-                text="GET READY",
+                text="GET READY (5s)",
+                fg_color="#4C3D22",
                 text_color=ORANGE
             )
+
+            if getattr(self, "pose_feedback_label", None) is not None:
+                self.pose_feedback_label.configure(
+                    text="Step back so shoulders, elbows & wrists are visible.",
+                    text_color=MINT
+                )
 
             self.update_pose_tracking()
 
         except Exception as error:
             print("Pose tracking error:", error)
+            self.stop_pose_tracking(update_ui=False)
+
+            if getattr(self, "camera_badge", None) is not None:
+                self.camera_badge.configure(
+                    text="● INACTIVE",
+                    text_color=GRAY
+                )
 
             self.form_status.configure(
                 text="COULD NOT START TRACKING",
+                fg_color="#4B252A",
                 text_color=RED
             )
+            if getattr(self, "track_toggle_btn", None) is not None:
+                self.track_toggle_btn.configure(
+                    text="START POSE TRACKING",
+                    state="normal",
+                    fg_color=GREEN,
+                    hover_color=GREEN_HOVER,
+                    text_color=WHITE
+                )
 
-    def stop_pose_tracking(self):
+    def stop_pose_tracking(self, update_ui=False):
         self.pose_tracking_active = False
 
         if self.camera_feed is not None:
             self.camera_feed.release()
             self.camera_feed = None
 
-    def update_pose_tracking(self):
+        if not update_ui:
+            return
 
+        if (
+            getattr(self, "track_toggle_btn", None) is not None
+            and self.track_toggle_btn.winfo_exists()
+        ):
+            self.track_toggle_btn.configure(
+                text="START POSE TRACKING",
+                state="normal",
+                fg_color=GREEN,
+                hover_color=GREEN_HOVER,
+                text_color=WHITE
+            )
+
+        if (
+            getattr(self, "camera_badge", None) is not None
+            and self.camera_badge.winfo_exists()
+        ):
+            self.camera_badge.configure(
+                text="● INACTIVE",
+                text_color=GRAY
+            )
+
+        if (
+            getattr(self, "form_status", None) is not None
+            and self.form_status.winfo_exists()
+        ):
+            self.form_status.configure(
+                text="TRACKING PAUSED",
+                fg_color=CARD_LIGHT,
+                text_color=GRAY
+            )
+
+        if (
+            getattr(self, "pose_feedback_label", None) is not None
+            and self.pose_feedback_label.winfo_exists()
+        ):
+            self.pose_feedback_label.configure(
+                text="Tracking paused. Click START POSE TRACKING to resume.",
+                text_color=GRAY
+            )
+
+        if (
+            getattr(self, "camera_label", None) is not None
+            and self.camera_label.winfo_exists()
+        ):
+            blank_img = Image.new("RGBA", (1, 1), (0, 0, 0, 0))
+            blank_photo = ctk.CTkImage(
+                light_image=blank_img,
+                dark_image=blank_img,
+                size=(1, 1)
+            )
+            self.camera_label.configure(
+                image=blank_photo,
+                text="Camera Paused\n\nClick START POSE TRACKING to resume.",
+                compound="center"
+            )
+            self.camera_label.image = blank_photo
+
+    def update_pose_tracking(self):
         if not self.pose_tracking_active:
             return
 
         if self.camera_feed is None or not self.camera_feed.isOpened():
+            self.stop_pose_tracking(update_ui=True)
             return
 
         success, frame = self.camera_feed.read()
 
         if not success:
-            self.stop_pose_tracking()
+            self.stop_pose_tracking(update_ui=True)
             return
 
         # Run YOLO pose detection
         results = self.pose_model(frame, verbose=False)
+        arms_visible = False
 
         if results and results[0].keypoints is not None:
             keypoints = results[0].keypoints.xy
@@ -705,10 +825,11 @@ class RaiderTrainerApp(ctk.CTk):
                 right_elbow = points[8]
                 right_wrist = points[10]
 
-                # Ignore frames where required joints are not detected
+                # Require shoulders, elbows, and wrists to be visible in frame
                 required = points[[5, 6, 7, 8, 9, 10]]
 
                 if (required > 0).all():
+                    arms_visible = True
                     left_angle = self.calculate_angle(
                         left_shoulder, left_elbow, left_wrist
                     )
@@ -717,16 +838,33 @@ class RaiderTrainerApp(ctk.CTk):
                         right_shoulder, right_elbow, right_wrist
                     )
 
+                    if getattr(self, "pose_feedback_label", None) is not None:
+                        self.pose_feedback_label.configure(
+                            text=(
+                                f"Arms tracked  •  "
+                                f"L: {int(left_angle)}°  |  R: {int(right_angle)}°"
+                            ),
+                            text_color=MINT
+                        )
+
                     self.count_pose_rep(left_angle, right_angle)
                     if not self.pose_tracking_active:
                         return
 
             frame = results[0].plot()
 
+        if (
+            not arms_visible
+            and getattr(self, "pose_feedback_label", None) is not None
+        ):
+            self.pose_feedback_label.configure(
+                text="Arms out of frame — step back so elbows & wrists show.",
+                text_color=ORANGE
+            )
+
         # Show the camera inside the existing GUI
         frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         image = Image.fromarray(frame)
-        # image.thumbnail((650, 450))
 
         photo = ctk.CTkImage(
             light_image=image,
@@ -734,11 +872,7 @@ class RaiderTrainerApp(ctk.CTk):
             size=image.size
         )
 
-        # photo = ImageTk.PhotoImage(image=image)
-
         if self.camera_label is None:
-            print("DEBUG: camera_label is None")
-            print("DEBUG: tracking active =", self.pose_tracking_active)
             return
 
         self.camera_label.configure(image=photo, text="")
@@ -749,13 +883,23 @@ class RaiderTrainerApp(ctk.CTk):
             self.after(10, self.update_pose_tracking)
 
     def count_pose_rep(self, left_angle, right_angle):
-    # Five-second preparation period
-        if time.time() - self.tracking_start_time < 5:
+        # Five-second preparation period with live countdown
+        elapsed = time.time() - self.tracking_start_time
+        if elapsed < 5:
+            remaining = math.ceil(5 - elapsed)
             self.form_status.configure(
-                text="GET READY",
+                text=f"GET READY ({remaining}s)",
+                fg_color="#4C3D22",
                 text_color=ORANGE
             )
             return
+
+        if self.form_status.cget("text").startswith("GET READY"):
+            self.form_status.configure(
+                text="TRACKING ACTIVE",
+                fg_color="#183A2D",
+                text_color=MINT
+            )
 
         if self.workout["exercise"] == "Bicep Curl":
 
@@ -794,7 +938,6 @@ class RaiderTrainerApp(ctk.CTk):
                     self.lowest_left_angle = 180
                     self.lowest_right_angle = 180
 
-                    # Reuse your existing rep and set logic
                     self.rep_completed(status)
 
         elif self.workout["exercise"] == "Shoulder Press":
@@ -802,30 +945,18 @@ class RaiderTrainerApp(ctk.CTk):
 
                 if left_angle > 150 and right_angle > 150:
                     self.pose_state = "up"
-
-                    # Track the highest extension angle
                     self.lowest_left_angle = left_angle
                     self.lowest_right_angle = right_angle
 
             elif self.pose_state == "up":
-
-                # Keep track of the highest elbow angles
                 self.lowest_left_angle = max(
                     self.lowest_left_angle, left_angle
                 )
-
                 self.lowest_right_angle = max(
                     self.lowest_right_angle, right_angle
                 )
 
-                # print(
-                #     f"Left max: {self.lowest_left_angle:.1f}, "
-                #     f"Right max: {self.lowest_right_angle:.1f}"
-                # )
-
-                # Both elbows return to the bottom
                 if left_angle < 125 and right_angle < 125:
-
                     if (
                         self.lowest_left_angle >= 160
                         and self.lowest_right_angle >= 160
@@ -846,7 +977,6 @@ class RaiderTrainerApp(ctk.CTk):
                     self.lowest_left_angle = 0
                     self.lowest_right_angle = 0
 
-                    # Reuse existing rep and set logic
                     self.rep_completed(status)
 
     def load_exercise_history(self):
@@ -2589,55 +2719,55 @@ class RaiderTrainerApp(ctk.CTk):
             padx=(0, 12)
         )
 
+        camera_header = ctk.CTkFrame(
+            camera,
+            fg_color="transparent"
+        )
+        camera_header.pack(
+            fill="x",
+            padx=25,
+            pady=(20, 10)
+        )
 
         ctk.CTkLabel(
-
-            camera,
-
+            camera_header,
             text="CAMERA / POSE TRACKER",
-
             font=("Arial", 16, "bold"),
-
             text_color=GRAY
+        ).pack(side="left")
 
-        ).pack(
-            pady=(25, 10)
+        self.camera_badge = ctk.CTkLabel(
+            camera_header,
+            text="● INACTIVE",
+            font=("Arial", 12, "bold"),
+            text_color=GRAY
         )
+        self.camera_badge.pack(side="right")
 
 
         camera_box = ctk.CTkFrame(
-
             camera,
-
             fg_color="#060907",
-
             corner_radius=14
         )
 
         camera_box.pack(
-
             fill="both",
-
             expand=True,
-
             padx=25,
-
             pady=(0, 25)
         )
 
 
         self.camera_label = ctk.CTkLabel(
-
             camera_box,
-
             text=(
-                "Camera will start when you click below"
+                "Camera Inactive\n\n"
+                "Click START POSE TRACKING on the right\n"
+                "to begin live form detection."
             ),
-
-            font=("Arial", 19, "bold"),
-
-            text_color="#4C5C55"
-
+            font=("Arial", 17, "bold"),
+            text_color="#5B6E66"
         )
 
         self.camera_label.pack(
@@ -2648,15 +2778,12 @@ class RaiderTrainerApp(ctk.CTk):
         )
 
 
-        print("DEBUG: camera_label created =", self.camera_label)
-
-
         # RIGHT PANEL
 
         panel = self.card(main)
 
         panel.configure(
-            width=350
+            width=360
         )
 
         panel.pack(
@@ -2669,182 +2796,119 @@ class RaiderTrainerApp(ctk.CTk):
 
 
         ctk.CTkLabel(
-
             panel,
-
             text=self.workout["exercise"].upper(),
-
-            font=("Arial", 21, "bold"),
-
+            font=("Arial", 22, "bold"),
             text_color=WHITE
-
         ).pack(
-            pady=(30, 5)
+            pady=(28, 4)
         )
 
 
         self.set_label = ctk.CTkLabel(
-
             panel,
-
             text="",
-
             font=("Arial", 14, "bold"),
-
             text_color=MINT
         )
 
         self.set_label.pack(
-            pady=5
+            pady=4
         )
 
 
         self.rep_label = ctk.CTkLabel(
-
             panel,
-
             text="",
-
-            font=("Arial", 42, "bold"),
-
+            font=("Arial", 44, "bold"),
             text_color=WHITE
         )
 
         self.rep_label.pack(
-            pady=(20, 5)
+            pady=(16, 4)
         )
 
 
         ctk.CTkLabel(
-
             panel,
-
-            text=(
-                "Weight: "
-                + self.workout["weight"]
-            ),
-
+            text="Weight: " + self.workout["weight"],
+            font=("Arial", 13),
             text_color=GRAY
-
         ).pack(
-            pady=(0, 20)
+            pady=(0, 18)
         )
 
 
         self.form_status = ctk.CTkLabel(
-
             panel,
-
-            text="WAITING FOR FORM",
-
-            width=250,
-            height=42,
-
+            text="WAITING TO START",
+            width=270,
+            height=44,
             corner_radius=10,
-
             fg_color=CARD_LIGHT,
-
+            font=("Arial", 13, "bold"),
             text_color=GRAY
         )
 
         self.form_status.pack(
+            pady=(0, 12)
+        )
+
+
+        self.pose_feedback_label = ctk.CTkLabel(
+            panel,
+            text="Position your shoulders, elbows & wrists in view.",
+            font=("Arial", 12),
+            text_color=GRAY,
+            wraplength=280,
+            justify="center"
+        )
+
+        self.pose_feedback_label.pack(
+            pady=(0, 18)
+        )
+
+
+        self.track_toggle_btn = ctk.CTkButton(
+            panel,
+            text="START POSE TRACKING",
+            command=self.toggle_pose_tracking,
+            width=270,
+            height=48,
+            corner_radius=12,
+            fg_color=GREEN,
+            hover_color=GREEN_HOVER,
+            text_color=WHITE,
+            font=("Arial", 14, "bold")
+        )
+        self.track_toggle_btn.pack(pady=(0, 22))
+
+
+        stats_box = ctk.CTkFrame(
+            panel,
+            fg_color=CARD_LIGHT,
+            corner_radius=12
+        )
+        stats_box.pack(
+            fill="x",
+            padx=28,
             pady=(0, 20)
         )
 
-
         ctk.CTkLabel(
+            stats_box,
+            text="CURRENT SET FORM",
+            font=("Arial", 11, "bold"),
+            text_color=GRAY
+        ).pack(pady=(12, 4))
 
-            panel,
-
-            text=(
-                "Demo buttons for testing\n"
-                "until pose tracking is connected:"
-            ),
-
-            text_color=GRAY,
-
-            font=("Arial", 11),
-
-            justify="center"
-
-        ).pack(
-            pady=(0, 8)
+        self.set_stats_label = ctk.CTkLabel(
+            stats_box,
+            text="",
+            font=("Arial", 13, "bold"),
+            text_color=WHITE
         )
-
-
-        self.button(
-        panel,
-        "START POSE TRACKING",
-        self.start_pose_tracking,
-        width=250,
-        color=GREEN
-    ).pack(pady=10)
-
-        # correct = ctk.CTkButton(
-
-        #     panel,
-
-        #     text="CORRECT REP",
-
-        #     command=lambda:
-        #         self.rep_completed(
-        #             "correct"
-        #         ),
-
-        #     width=250,
-
-        #     fg_color=SUCCESS,
-
-        #     hover_color="#5FAE7C",
-
-        #     text_color=BG
-        # )
-
-        # correct.pack(pady=5)
-
-
-        # intermediate = ctk.CTkButton(
-
-        #     panel,
-
-        #     text="INTERMEDIATE REP",
-
-        #     command=lambda:
-        #         self.rep_completed(
-        #             "intermediate"
-        #         ),
-
-        #     width=250,
-
-        #     fg_color=ORANGE,
-
-        #     hover_color="#C89A53",
-
-        #     text_color=BG
-        # )
-
-        # intermediate.pack(pady=5)
-
-
-        # wrong = ctk.CTkButton(
-
-        #     panel,
-
-        #     text="WRONG REP",
-
-        #     command=lambda:
-        #         self.rep_completed(
-        #             "wrong"
-        #         ),
-
-        #     width=250,
-
-        #     fg_color=RED,
-
-        #     hover_color="#C95760"
-        # )
-
-        # wrong.pack(pady=5)
+        self.set_stats_label.pack(pady=(0, 12))
 
 
         self.update_workout_labels()
@@ -2853,7 +2917,6 @@ class RaiderTrainerApp(ctk.CTk):
     def update_workout_labels(self):
 
         self.set_label.configure(
-
             text=(
                 f"SET "
                 f"{self.workout['current_set']} "
@@ -2862,15 +2925,25 @@ class RaiderTrainerApp(ctk.CTk):
             )
         )
 
-
         self.rep_label.configure(
-
             text=(
                 f"{self.workout['current_rep']} "
                 f"/ "
                 f"{self.workout['reps']}"
             )
         )
+
+        if (
+            getattr(self, "set_stats_label", None) is not None
+            and self.set_stats_label.winfo_exists()
+        ):
+            self.set_stats_label.configure(
+                text=(
+                    f"Correct: {self.workout['set_correct']}   |   "
+                    f"Mid: {self.workout['set_intermediate']}   |   "
+                    f"Wrong: {self.workout['set_wrong']}"
+                )
+            )
 
 
     def rep_completed(
