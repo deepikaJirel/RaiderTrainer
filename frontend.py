@@ -4,27 +4,26 @@ import time
 from ultralytics import YOLO
 import cv2
 import easyocr
-from PIL import Image, ImageTk
+from PIL import Image
 from pathlib import Path
 from datetime import datetime, timedelta
 import string
 import csv
 import json
 import re
-import hashlib
-import hmac
 import secrets
-import shutil
 from tkinter import filedialog
-import io
-import struct
-import threading
-import wave
 
-try:
-    import winsound
-except ImportError:
-    winsound = None
+from core.exercises import (
+    EXERCISES,
+    EXERCISE_NAMES,
+    calculate_angle,
+    compute_exercise_angles,
+    evaluate_framing,
+    evaluate_form_cue,
+)
+from core.audio_engine import play_cue
+from core.storage import DataStore
 
 
 # =========================================================
@@ -85,30 +84,15 @@ class RaiderTrainerApp(ctk.CTk):
             Path(__file__).resolve().parent
             / "data"
         )
+        self.store = DataStore(self.data_dir)
+        self.users_file = self.store.users_file
+        self.exercise_file = self.store.exercise_file
+        self.audit_file = self.store.audit_file
+        self.routines_file = self.store.routines_file
 
-        self.users_file = (
-            self.data_dir
-            / "users.json"
-        )
-
-        self.exercise_file = (
-            self.data_dir
-            / "exercise.json"
-        )
-
-        self.audit_file = (
-            self.data_dir
-            / "admin_audit.json"
-        )
-
-        self.routines_file = (
-            self.data_dir
-            / "routines.json"
-        )
-
-        self.users = self.load_users()
-        self.history = self.load_exercise_history()
-        self.routines = self.load_routines()
+        self.users = self.store.load_users()
+        self.history = self.store.load_history()
+        self.routines = self.store.load_routines()
 
         self.workout = {}
 
@@ -125,247 +109,46 @@ class RaiderTrainerApp(ctk.CTk):
         self.show_welcome()
 
     # =====================================================
-    # GENERAL FUNCTIONS
+    # STORAGE & SECURITY DELEGATES
     # =====================================================
 
     def normalize_user_record(self, record):
-        if not isinstance(record, dict):
-            record = {}
-        return {
-            "password": str(record.get("password", "")),
-            "role": str(record.get("role", "user")),
-            "locked": bool(record.get("locked", False)),
-            "attempts": int(record.get("attempts", 0)),
-            "must_change_password": bool(
-                record.get("must_change_password", False)
-            )
-        }
+        return self.store.normalize_user_record(record)
 
     def normalize_workout_record(self, record):
-        if not isinstance(record, dict):
-            record = {}
-
-        correct = int(record.get("correct", 0))
-        intermediate = int(record.get("intermediate", 0))
-        wrong = int(record.get("wrong", 0))
-        sets = max(1, int(record.get("sets", 1)))
-        reps = max(1, int(record.get("reps", 1)))
-        rest = max(1, int(record.get("rest", 30)))
-        sets_skipped = max(0, int(record.get("sets_skipped", 0)))
-        ended_early = bool(record.get("ended_early", False))
-        total_done = correct + intermediate + wrong
-
-        if "completed" in record:
-            completed = bool(record["completed"])
-        else:
-            completed = (
-                not ended_early
-                and sets_skipped == 0
-                and total_done >= (sets * reps)
-            )
-
-        raw_feedback = record.get("rep_feedback", [])
-        rep_feedback = (
-            raw_feedback if isinstance(raw_feedback, list) else []
-        )
-
-        return {
-            "session_id": str(
-                record.get("session_id", secrets.token_hex(8))
-            ),
-            "username": str(record.get("username", "unknown")),
-            "date": str(
-                record.get("date", datetime.now().strftime("%m/%d/%Y"))
-            ),
-            "exercise": str(record.get("exercise", "Bicep Curl")),
-            "weight": str(record.get("weight", "0 lb")),
-            "reps": reps,
-            "sets": sets,
-            "rest": rest,
-            "correct": correct,
-            "intermediate": intermediate,
-            "wrong": wrong,
-            "completed": completed,
-            "ended_early": ended_early,
-            "sets_skipped": sets_skipped,
-            "duration_seconds": max(
-                1, int(record.get("duration_seconds", 1))
-            ),
-            "rep_feedback": rep_feedback
-        }
+        return self.store.normalize_workout_record(record)
 
     def normalize_routine_record(self, record):
-        if not isinstance(record, dict):
-            record = {}
-
-        exercise = str(record.get("exercise", "Bicep Curl"))
-        if exercise not in ("Bicep Curl", "Shoulder Press", "Lateral Raise"):
-            exercise = "Bicep Curl"
-
-        return {
-            "id": str(record.get("id", secrets.token_hex(8))),
-            "username": str(record.get("username", "unknown")),
-            "name": str(record.get("name", "Custom Preset")).strip() or "Custom Preset",
-            "exercise": exercise,
-            "weight": str(record.get("weight", "10 lb")),
-            "reps": max(1, int(record.get("reps", 10))),
-            "rest": max(1, int(record.get("rest", 30))),
-            "sets": max(1, int(record.get("sets", 3))),
-            "created_at": str(
-                record.get("created_at", datetime.now().strftime("%m/%d/%Y"))
-            )
-        }
+        return self.store.normalize_routine_record(record)
 
     def load_routines(self):
-        self.routines_file.parent.mkdir(
-            parents=True,
-            exist_ok=True
-        )
-
-        if not self.routines_file.exists():
-            with open(self.routines_file, "w", encoding="utf-8") as file:
-                json.dump({"routines": []}, file, indent=4)
-            return []
-
-        try:
-            with open(self.routines_file, "r", encoding="utf-8") as file:
-                data = json.load(file)
-
-            raw_routines = data.get("routines", [])
-            if not isinstance(raw_routines, list):
-                raise ValueError("Invalid routines schema")
-
-            normalized = [
-                self.normalize_routine_record(item)
-                for item in raw_routines
-            ]
-            if normalized != raw_routines:
-                with open(self.routines_file, "w", encoding="utf-8") as file:
-                    json.dump({"routines": normalized}, file, indent=4)
-            return normalized
-
-        except (json.JSONDecodeError, OSError, ValueError):
-            with open(self.routines_file, "w", encoding="utf-8") as file:
-                json.dump({"routines": []}, file, indent=4)
-            return []
+        return self.store.load_routines()
 
     def save_routines(self):
-        self.routines_file.parent.mkdir(
-            parents=True,
-            exist_ok=True
-        )
-
-        with open(self.routines_file, "w", encoding="utf-8") as file:
-            json.dump(
-                {"routines": self.routines},
-                file,
-                indent=4
-            )
+        self.store.save_routines(self.routines)
 
     def load_users(self):
-        self.users_file.parent.mkdir(
-            parents=True,
-            exist_ok=True
-        )
-
-        # Create an empty users.json with no default user or admin accounts
-        if not self.users_file.exists():
-            with open(self.users_file, "w", encoding="utf-8") as file:
-                json.dump({}, file, indent=4)
-            return {}
-
-        try:
-            with open(self.users_file, "r", encoding="utf-8") as file:
-                data = json.load(file)
-            if not isinstance(data, dict):
-                raise ValueError("Invalid users schema")
-
-            normalized = {
-                username: self.normalize_user_record(record)
-                for username, record in data.items()
-                if isinstance(username, str) and username.strip()
-            }
-            if normalized != data:
-                with open(self.users_file, "w", encoding="utf-8") as file:
-                    json.dump(normalized, file, indent=4)
-            return normalized
-
-        except (json.JSONDecodeError, OSError, ValueError):
-            with open(self.users_file, "w", encoding="utf-8") as file:
-                json.dump({}, file, indent=4)
-            return {}
+        return self.store.load_users()
 
     def save_users(self):
-        self.users_file.parent.mkdir(
-            parents=True,
-            exist_ok=True
-        )
-
-        with open(self.users_file, "w", encoding="utf-8") as file:
-            json.dump(self.users, file, indent=4)
+        self.store.save_users(self.users)
 
     def hash_password(self, password):
-        salt = secrets.token_hex(16)
-        digest = hashlib.sha256(
-            f"{salt}:{password}".encode("utf-8")
-        ).hexdigest()
-        return f"{salt}${digest}"
+        return self.store.hash_password(password)
 
     def verify_password(self, stored_password, provided_password):
-        if not stored_password or not provided_password:
-            return False
-
-        if "$" in stored_password:
-            salt, expected_digest = stored_password.split("$", 1)
-            candidate_digest = hashlib.sha256(
-                f"{salt}:{provided_password}".encode("utf-8")
-            ).hexdigest()
-            return hmac.compare_digest(
-                expected_digest,
-                candidate_digest
-            )
-
-        # Fallback for any legacy plaintext account in local users.json
-        return hmac.compare_digest(
-            stored_password,
-            provided_password
-        )
+        return self.store.verify_password(stored_password, provided_password)
 
     def load_admin_audit(self):
-        self.audit_file.parent.mkdir(
-            parents=True,
-            exist_ok=True
-        )
-
-        if not self.audit_file.exists():
-            with open(self.audit_file, "w", encoding="utf-8") as file:
-                json.dump({"audit_log": []}, file, indent=4)
-            return []
-
-        try:
-            with open(self.audit_file, "r", encoding="utf-8") as file:
-                data = json.load(file)
-            entries = data.get("audit_log", [])
-            return entries if isinstance(entries, list) else []
-        except (json.JSONDecodeError, OSError):
-            return []
+        return self.store.load_admin_audit()
 
     def log_admin_action(self, action, target_user, details=""):
-        entries = self.load_admin_audit()
-        entries.append(
-            {
-                "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                "admin": self.current_user or "system",
-                "action": action,
-                "target": target_user,
-                "details": details
-            }
+        self.store.log_admin_action(
+            self.current_user,
+            action,
+            target_user,
+            details
         )
-        # Keep most recent 250 audit entries
-        entries = entries[-250:]
-
-        with open(self.audit_file, "w", encoding="utf-8") as file:
-            json.dump({"audit_log": entries}, file, indent=4)
 
     def backup_app_data(self):
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -437,25 +220,7 @@ class RaiderTrainerApp(ctk.CTk):
             ):
                 raise ValueError("Selected file is not a valid RaiderTrainer backup.")
 
-            # Save safety snapshot of current files before overwriting
-            backup_dir = self.data_dir / "pre_restore_snapshots"
-            backup_dir.mkdir(parents=True, exist_ok=True)
-            snap_tag = datetime.now().strftime("%Y%m%d_%H%M%S")
-            if self.users_file.exists():
-                shutil.copy2(
-                    self.users_file,
-                    backup_dir / f"users_{snap_tag}.json"
-                )
-            if self.exercise_file.exists():
-                shutil.copy2(
-                    self.exercise_file,
-                    backup_dir / f"exercise_{snap_tag}.json"
-                )
-            if self.routines_file.exists():
-                shutil.copy2(
-                    self.routines_file,
-                    backup_dir / f"routines_{snap_tag}.json"
-                )
+            self.store.snapshot_before_restore()
 
             restored_users = {
                 uname: self.normalize_user_record(rec)
@@ -512,10 +277,13 @@ class RaiderTrainerApp(ctk.CTk):
                     text_color=RED
                 )
 
+    # =====================================================
+    # DUMBBELL OCR SCANNER
+    # =====================================================
+
     def extract_weight(self, text, default_unit="lb"):
         cleaned = text.strip().replace(",", ".")
 
-        # Match either a bare number (e.g., "15") or number + unit (e.g., "15 LB", "7.5 kg")
         match = re.fullmatch(
             r"(\d+(?:\.\d+)?)\s*(LB|LBS|KG|KGS)?",
             cleaned,
@@ -551,7 +319,6 @@ class RaiderTrainerApp(ctk.CTk):
         return None
 
     def preprocess_for_ocr(self, image_bgr):
-        # Upscale 2x so small dumbbell markings and digits are easier to detect
         upscaled = cv2.resize(
             image_bgr,
             None,
@@ -562,15 +329,12 @@ class RaiderTrainerApp(ctk.CTk):
 
         gray = cv2.cvtColor(upscaled, cv2.COLOR_BGR2GRAY)
 
-        # CLAHE normalizes screen glare AND boosts embossed rubber/iron dumbbell contrast
         clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8))
         enhanced = clahe.apply(gray)
 
-        # Mild unsharp mask to sharpen digit edges
         blurred = cv2.GaussianBlur(enhanced, (0, 0), 2.0)
         sharpened = cv2.addWeighted(enhanced, 1.5, blurred, -0.5, 0)
 
-        # High-contrast binary fallback for shadowed/low-contrast dumbbells
         adaptive = cv2.adaptiveThreshold(
             enhanced,
             255,
@@ -592,7 +356,6 @@ class RaiderTrainerApp(ctk.CTk):
                 detail=0
             )
 
-            # 1. Check individual detected text tokens first
             for detected_text in results:
                 weight_str = self.extract_weight(
                     detected_text,
@@ -601,7 +364,6 @@ class RaiderTrainerApp(ctk.CTk):
                 if weight_str is not None:
                     return weight_str
 
-            # 2. Check combined text in case "15" and "LB" were split into separate boxes
             if len(results) > 1:
                 combined_text = " ".join(results)
                 weight_str = self.extract_weight(
@@ -944,13 +706,11 @@ class RaiderTrainerApp(ctk.CTk):
 
         roi = frame[y1:y1 + box_h, x1:x1 + box_w]
 
-        # 1. Scan enhanced target box first
         detected_weight = self.read_weight_from_image(
             roi,
             default_unit
         )
 
-        # 2. Fallback to full frame if the label was slightly outside the green box
         if detected_weight is None:
             detected_weight = self.read_weight_from_image(
                 frame,
@@ -960,7 +720,6 @@ class RaiderTrainerApp(ctk.CTk):
         if detected_weight is not None:
             self.detected_weight = detected_weight
 
-            # Sync the unit toggle back to the setup screen
             scanned_unit = detected_weight.split()[-1]
             if getattr(self, "weight_unit_selector", None) is not None:
                 self.weight_unit_selector.set(scanned_unit)
@@ -1045,22 +804,12 @@ class RaiderTrainerApp(ctk.CTk):
             text_color=SUCCESS
         )
 
+    # =====================================================
+    # POSE TRACKING, CAMERA & AUDIO DELEGATES
+    # =====================================================
+
     def calculate_angle(self, point1, point2, point3):
-        x1, y1 = point1
-        x2, y2 = point2
-        x3, y3 = point3
-
-        angle = math.degrees(
-            math.atan2(y3 - y2, x3 - x2)
-            - math.atan2(y1 - y2, x1 - x2)
-        )
-
-        angle = abs(angle)
-
-        if angle > 180:
-            angle = 360 - angle
-
-        return angle
+        return calculate_angle(point1, point2, point3)
 
     def detect_available_cameras(self, max_indices=4, probe_hardware=False):
         if not probe_hardware:
@@ -1121,86 +870,10 @@ class RaiderTrainerApp(ctk.CTk):
             self.play_audio_cue("calibration")
 
     def play_audio_cue(self, cue_type):
-        if not getattr(self, "audio_cues_enabled", True) or winsound is None:
-            return
-
-        # Pleasant musical note sequences: (frequency_hz, duration_sec, volume)
-        sequences = {
-            "calibration": [
-                (523.25, 0.09, 0.22),  # C5
-                (783.99, 0.14, 0.24)   # G5
-            ],
-            "correct": [
-                (523.25, 0.08, 0.24),  # C5
-                (659.25, 0.08, 0.25),  # E5
-                (783.99, 0.16, 0.28)   # G5
-            ],
-            "intermediate": [
-                (440.00, 0.10, 0.22),  # A4
-                (587.33, 0.14, 0.22)   # D5
-            ],
-            "wrong": [
-                (392.00, 0.11, 0.20),  # G4
-                (329.63, 0.16, 0.20)   # E4 (soft low reminder)
-            ],
-            "complete": [
-                (523.25, 0.08, 0.24),  # C5
-                (659.25, 0.08, 0.25),  # E5
-                (783.99, 0.08, 0.26),  # G5
-                (1046.50, 0.22, 0.28)  # C6
-            ]
-        }
-
-        notes = sequences.get(cue_type)
-        if not notes:
-            return
-
-        def _render_and_play():
-            try:
-                sample_rate = 22050
-                pcm_frames = bytearray()
-
-                for freq, dur, amp in notes:
-                    total_samples = int(sample_rate * dur)
-                    fade_samples = max(1, int(sample_rate * 0.018))
-
-                    for i in range(total_samples):
-                        t = i / sample_rate
-                        # Warm fundamental + subtle octave harmonic
-                        wave_val = (
-                            0.85 * math.sin(2.0 * math.pi * freq * t)
-                            + 0.15 * math.sin(2.0 * math.pi * (freq * 2.0) * t)
-                        )
-
-                        # Smooth attack and release envelope (prevents clicks)
-                        if i < fade_samples:
-                            env = i / fade_samples
-                        elif i > total_samples - fade_samples:
-                            env = (total_samples - i) / fade_samples
-                        else:
-                            env = 1.0
-
-                        sample = int(32767 * amp * env * wave_val)
-                        pcm_frames.extend(struct.pack("<h", sample))
-
-                wav_buffer = io.BytesIO()
-                with wave.open(wav_buffer, "wb") as wf:
-                    wf.setnchannels(1)
-                    wf.setsampwidth(2)
-                    wf.setframerate(sample_rate)
-                    wf.writeframes(bytes(pcm_frames))
-
-                winsound.PlaySound(
-                    wav_buffer.getvalue(),
-                    winsound.SND_MEMORY
-                )
-            except Exception:
-                pass
-
-        threading.Thread(
-            target=_render_and_play,
-            daemon=True
-        ).start()
+        play_cue(
+            cue_type,
+            enabled=getattr(self, "audio_cues_enabled", True)
+        )
 
     def evaluate_live_form_cue(
         self,
@@ -1209,77 +882,13 @@ class RaiderTrainerApp(ctk.CTk):
         left_angle,
         right_angle
     ):
-        angle_diff = abs(left_angle - right_angle)
-
-        if exercise == "Bicep Curl":
-            # Check upper-arm / elbow drift relative to shoulder-hip vertical line
-            shoulder_span = max(
-                1.0,
-                math.hypot(
-                    float(points[5][0] - points[6][0]),
-                    float(points[5][1] - points[6][1])
-                )
-            )
-            left_elbow_drift = abs(float(points[7][0] - points[5][0])) / shoulder_span
-            right_elbow_drift = abs(float(points[8][0] - points[6][0])) / shoulder_span
-
-            if left_elbow_drift > 0.42 or right_elbow_drift > 0.42:
-                return (
-                    "Keep elbows tucked close to your sides — avoid swinging.",
-                    ORANGE
-                )
-            if angle_diff > 24:
-                return (
-                    f"Even out both arms (L: {int(left_angle)}° vs R: {int(right_angle)}°).",
-                    ORANGE
-                )
-            if self.pose_state == "up":
-                return (
-                    f"Curling up — squeeze at top (≤30°) • L: {int(left_angle)}° | R: {int(right_angle)}°",
-                    MINT
-                )
-            return (
-                f"Good posture • L: {int(left_angle)}° | R: {int(right_angle)}°",
-                MINT
-            )
-
-        elif exercise == "Shoulder Press":
-            if angle_diff > 24:
-                return (
-                    f"Press both dumbbells evenly (L: {int(left_angle)}° vs R: {int(right_angle)}°).",
-                    ORANGE
-                )
-            if self.pose_state == "up":
-                return (
-                    f"Pressing overhead — extend to ≥160° • L: {int(left_angle)}° | R: {int(right_angle)}°",
-                    MINT
-                )
-            return (
-                f"Set at shoulder level • L: {int(left_angle)}° | R: {int(right_angle)}°",
-                MINT
-            )
-
-        elif exercise == "Lateral Raise":
-            if angle_diff > 22:
-                return (
-                    f"Raise both arms evenly (L: {int(left_angle)}° vs R: {int(right_angle)}°).",
-                    ORANGE
-                )
-            if self.pose_state == "up":
-                return (
-                    f"Raising — reach parallel (≥75°) • L: {int(left_angle)}° | R: {int(right_angle)}°",
-                    MINT
-                )
-            return (
-                f"Controlled stance • L: {int(left_angle)}° | R: {int(right_angle)}°",
-                MINT
-            )
-
-        return (
-            f"Arms tracked • L: {int(left_angle)}° | R: {int(right_angle)}°",
-            MINT
+        return evaluate_form_cue(
+            exercise,
+            points,
+            left_angle,
+            right_angle,
+            self.pose_state
         )
-
 
     def toggle_pose_tracking(self):
         if self.pose_tracking_active:
@@ -1288,65 +897,11 @@ class RaiderTrainerApp(ctk.CTk):
             self.start_pose_tracking()
 
     def evaluate_framing_calibration(self, result, exercise):
-        if result is None or result.keypoints is None:
-            return False, "No person detected — step into camera view."
-
-        keypoints_xy = result.keypoints.xy
-        if keypoints_xy.shape[0] == 0:
-            return False, "No person detected — step into camera view."
-
-        points = keypoints_xy[0].cpu().numpy()
-
-        # Check confidence scores when provided by YOLOv8-pose
-        confs = None
-        if getattr(result.keypoints, "conf", None) is not None:
-            if result.keypoints.conf.shape[0] > 0:
-                confs = result.keypoints.conf[0].cpu().numpy()
-
-        if exercise == "Lateral Raise":
-            req_indices = [5, 6, 9, 10, 11, 12]
-            joint_desc = "hips, shoulders & wrists"
-        else:
-            req_indices = [5, 6, 7, 8, 9, 10]
-            joint_desc = "shoulders, elbows & wrists"
-
-        for idx in req_indices:
-            x_val, y_val = points[idx]
-            if x_val <= 0 or y_val <= 0:
-                return (
-                    False,
-                    f"Framing check: keep {joint_desc} fully in frame."
-                )
-            if confs is not None and confs[idx] < 0.50:
-                return (
-                    False,
-                    f"Low keypoint confidence — improve lighting or step back ({joint_desc})."
-                )
-
-        # Verify user isn't standing too close or too far based on shoulder width
-        shoulder_span = math.hypot(
-            float(points[5][0] - points[6][0]),
-            float(points[5][1] - points[6][1])
-        )
-        if shoulder_span < 45:
-            return (
-                False,
-                "Too far from camera — step closer so joints track accurately."
-            )
-        if shoulder_span > 460:
-            return (
-                False,
-                "Too close to camera — step back so full arm range fits in frame."
-            )
-
-        return True, "Framing locked — hold steady..."
+        return evaluate_framing(result, exercise)
 
     def start_pose_tracking(self):
-        if self.workout["exercise"] not in (
-            "Bicep Curl",
-            "Shoulder Press",
-            "Lateral Raise"
-        ):
+        exercise_name = self.workout.get("exercise", "")
+        if exercise_name not in EXERCISES:
             self.form_status.configure(
                 text="POSE TRACKING NOT CONFIGURED",
                 fg_color="#4C3D22",
@@ -1396,13 +951,13 @@ class RaiderTrainerApp(ctk.CTk):
             elif self.selected_camera_index not in self.available_cameras:
                 self.available_cameras.append(self.selected_camera_index)
 
+            cfg = EXERCISES[exercise_name]
             self.pose_state = "down"
-            self.lowest_left_angle = 180
-            self.lowest_right_angle = 180
+            self.lowest_left_angle = cfg["initial_peak"]
+            self.lowest_right_angle = cfg["initial_peak"]
             self.tracking_start_time = 0
             self.pose_tracking_active = True
 
-            # Require calibration before Set 1; skip recalibration between sets
             is_first_set = (
                 self.workout.get("current_set", 1) == 1
                 and self.workout.get("current_rep", 0) == 0
@@ -1411,11 +966,7 @@ class RaiderTrainerApp(ctk.CTk):
                 self.calibration_passed = False
                 self.calibration_hold_start = None
                 initial_badge = "CALIBRATING FRAMING"
-                initial_hint = (
-                    "Step back so hips, shoulders & wrists are visible."
-                    if self.workout["exercise"] == "Lateral Raise"
-                    else "Step back so shoulders, elbows & wrists are visible."
-                )
+                initial_hint = cfg["ready_hint"]
             else:
                 self.calibration_passed = True
                 self.calibration_hold_start = None
@@ -1560,7 +1111,6 @@ class RaiderTrainerApp(ctk.CTk):
         if self.mirror_camera:
             frame = cv2.flip(frame, 1)
 
-        # Run YOLO pose detection
         results = self.pose_model(frame, verbose=False)
         result = results[0] if results else None
         exercise = self.workout.get("exercise", "")
@@ -1626,46 +1176,21 @@ class RaiderTrainerApp(ctk.CTk):
         # Phase 2: Active rep angle tracking
         else:
             body_visible = False
+            cfg = EXERCISES.get(exercise)
 
-            if result is not None and result.keypoints is not None:
+            if result is not None and result.keypoints is not None and cfg is not None:
                 keypoints = result.keypoints.xy
 
                 if keypoints.shape[0] > 0:
                     points = keypoints[0].cpu().numpy()
-
-                    # COCO keypoint indexes
-                    left_shoulder = points[5]
-                    left_elbow = points[7]
-                    left_wrist = points[9]
-                    left_hip = points[11]
-
-                    right_shoulder = points[6]
-                    right_elbow = points[8]
-                    right_wrist = points[10]
-                    right_hip = points[12]
-
-                    if exercise == "Lateral Raise":
-                        required = points[[5, 6, 9, 10, 11, 12]]
-                    else:
-                        required = points[[5, 6, 7, 8, 9, 10]]
+                    required = points[cfg["calibration_indices"]]
 
                     if (required > 0).all():
                         body_visible = True
-
-                        if exercise == "Lateral Raise":
-                            left_angle = self.calculate_angle(
-                                left_hip, left_shoulder, left_wrist
-                            )
-                            right_angle = self.calculate_angle(
-                                right_hip, right_shoulder, right_wrist
-                            )
-                        else:
-                            left_angle = self.calculate_angle(
-                                left_shoulder, left_elbow, left_wrist
-                            )
-                            right_angle = self.calculate_angle(
-                                right_shoulder, right_elbow, right_wrist
-                            )
+                        left_angle, right_angle = compute_exercise_angles(
+                            exercise,
+                            points
+                        )
 
                         cue_text, cue_color = self.evaluate_live_form_cue(
                             exercise,
@@ -1693,16 +1218,15 @@ class RaiderTrainerApp(ctk.CTk):
                 and getattr(self, "pose_feedback_label", None) is not None
             ):
                 missing_msg = (
-                    "Hips or wrists out of frame — step back so waist-to-head shows."
-                    if exercise == "Lateral Raise"
-                    else "Arms out of frame — step back so elbows & wrists show."
+                    cfg["framing_missing_msg"]
+                    if cfg is not None
+                    else "Step back into camera view."
                 )
                 self.pose_feedback_label.configure(
                     text=missing_msg,
                     text_color=ORANGE
                 )
 
-        # Show the camera inside the existing GUI
         frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         image = Image.fromarray(frame)
 
@@ -1721,12 +1245,10 @@ class RaiderTrainerApp(ctk.CTk):
         self.camera_label.configure(image=photo, text="")
         self.camera_label.image = photo
 
-        # Schedule the next frame without creating another loop
         if self.pose_tracking_active:
             self.after(10, self.update_pose_tracking)
 
     def count_pose_rep(self, left_angle, right_angle):
-        # Five-second preparation period with live countdown
         elapsed = time.time() - self.tracking_start_time
         if elapsed < 5:
             remaining = math.ceil(5 - elapsed)
@@ -1744,172 +1266,63 @@ class RaiderTrainerApp(ctk.CTk):
                 text_color=MINT
             )
 
-        if self.workout["exercise"] == "Bicep Curl":
+        cfg = EXERCISES.get(self.workout.get("exercise"))
+        if not cfg:
+            return
 
-            if self.pose_state == "down":
-                if left_angle < 140 and right_angle < 140:
-                    self.pose_state = "up"
-                    self.lowest_left_angle = left_angle
-                    self.lowest_right_angle = right_angle
+        is_flexion = cfg["angle_direction"] == "flexion"
+        trig = cfg["start_trigger_angle"]
+        reset_ang = cfg["reset_angle"]
+        corr_th = cfg["correct_threshold"]
+        inter_th = cfg["intermediate_threshold"]
 
-            elif self.pose_state == "up":
-                self.lowest_left_angle = min(
-                    self.lowest_left_angle, left_angle
-                )
-                self.lowest_right_angle = min(
-                    self.lowest_right_angle, right_angle
-                )
+        if self.pose_state == "down":
+            started = (
+                (left_angle < trig and right_angle < trig)
+                if is_flexion
+                else (left_angle > trig and right_angle > trig)
+            )
+            if started:
+                self.pose_state = "up"
+                self.lowest_left_angle = left_angle
+                self.lowest_right_angle = right_angle
 
-                if left_angle > 150 and right_angle > 150:
-                    if (
-                        self.lowest_left_angle <= 30
-                        and self.lowest_right_angle <= 30
-                    ):
+        elif self.pose_state == "up":
+            if is_flexion:
+                self.lowest_left_angle = min(self.lowest_left_angle, left_angle)
+                self.lowest_right_angle = min(self.lowest_right_angle, right_angle)
+                returned = left_angle > reset_ang and right_angle > reset_ang
+            else:
+                self.lowest_left_angle = max(self.lowest_left_angle, left_angle)
+                self.lowest_right_angle = max(self.lowest_right_angle, right_angle)
+                returned = left_angle < reset_ang and right_angle < reset_ang
+
+            if returned:
+                if is_flexion:
+                    if self.lowest_left_angle <= corr_th and self.lowest_right_angle <= corr_th:
                         status = "correct"
-
-                    elif (
-                        self.lowest_left_angle <= 50
-                        and self.lowest_right_angle <= 50
-                    ):
+                    elif self.lowest_left_angle <= inter_th and self.lowest_right_angle <= inter_th:
                         status = "intermediate"
-
+                    else:
+                        status = "wrong"
+                else:
+                    if self.lowest_left_angle >= corr_th and self.lowest_right_angle >= corr_th:
+                        status = "correct"
+                    elif self.lowest_left_angle >= inter_th and self.lowest_right_angle >= inter_th:
+                        status = "intermediate"
                     else:
                         status = "wrong"
 
-                    self.pose_state = "down"
-
-                    self.lowest_left_angle = 180
-                    self.lowest_right_angle = 180
-
-                    self.rep_completed(status)
-
-        elif self.workout["exercise"] == "Shoulder Press":
-            if self.pose_state == "down":
-
-                if left_angle > 150 and right_angle > 150:
-                    self.pose_state = "up"
-                    self.lowest_left_angle = left_angle
-                    self.lowest_right_angle = right_angle
-
-            elif self.pose_state == "up":
-                self.lowest_left_angle = max(
-                    self.lowest_left_angle, left_angle
-                )
-                self.lowest_right_angle = max(
-                    self.lowest_right_angle, right_angle
-                )
-
-                if left_angle < 125 and right_angle < 125:
-                    if (
-                        self.lowest_left_angle >= 160
-                        and self.lowest_right_angle >= 160
-                    ):
-                        status = "correct"
-
-                    elif (
-                        self.lowest_left_angle >= 145
-                        and self.lowest_right_angle >= 145
-                    ):
-                        status = "intermediate"
-
-                    else:
-                        status = "wrong"
-
-                    self.pose_state = "down"
-
-                    self.lowest_left_angle = 0
-                    self.lowest_right_angle = 0
-
-                    self.rep_completed(status)
-
-        elif self.workout["exercise"] == "Lateral Raise":
-            if self.pose_state == "down":
-                if left_angle > 35 and right_angle > 35:
-                    self.pose_state = "up"
-                    self.lowest_left_angle = left_angle
-                    self.lowest_right_angle = right_angle
-
-            elif self.pose_state == "up":
-                self.lowest_left_angle = max(
-                    self.lowest_left_angle, left_angle
-                )
-                self.lowest_right_angle = max(
-                    self.lowest_right_angle, right_angle
-                )
-
-                if left_angle < 25 and right_angle < 25:
-                    if (
-                        self.lowest_left_angle >= 75
-                        and self.lowest_right_angle >= 75
-                    ):
-                        status = "correct"
-
-                    elif (
-                        self.lowest_left_angle >= 55
-                        and self.lowest_right_angle >= 55
-                    ):
-                        status = "intermediate"
-
-                    else:
-                        status = "wrong"
-
-                    self.pose_state = "down"
-
-                    self.lowest_left_angle = 0
-                    self.lowest_right_angle = 0
-
-                    self.rep_completed(status)
+                self.pose_state = "down"
+                self.lowest_left_angle = cfg["initial_peak"]
+                self.lowest_right_angle = cfg["initial_peak"]
+                self.rep_completed(status)
 
     def load_exercise_history(self):
-        self.exercise_file.parent.mkdir(
-            parents=True,
-            exist_ok=True
-        )
+        return self.store.load_history()
 
-        if not self.exercise_file.exists():
-            with open(self.exercise_file, "w", encoding="utf-8") as file:
-                json.dump({"workout_history": []}, file, indent=4)
-            return []
-
-        try:
-            with open(self.exercise_file, "r", encoding="utf-8") as file:
-                data = json.load(file)
-
-            raw_history = data.get("workout_history", [])
-            if not isinstance(raw_history, list):
-                raise ValueError("Invalid workout_history schema")
-
-            normalized = [
-                self.normalize_workout_record(item)
-                for item in raw_history
-            ]
-            if normalized != raw_history:
-                with open(self.exercise_file, "w", encoding="utf-8") as file:
-                    json.dump(
-                        {"workout_history": normalized},
-                        file,
-                        indent=4
-                    )
-            return normalized
-
-        except (json.JSONDecodeError, OSError, ValueError):
-            with open(self.exercise_file, "w", encoding="utf-8") as file:
-                json.dump({"workout_history": []}, file, indent=4)
-            return []
-        
     def save_exercise_history(self):
-        self.exercise_file.parent.mkdir(
-            parents=True,
-            exist_ok=True
-        )
-
-        with open(self.exercise_file, "w", encoding="utf-8") as file:
-            json.dump(
-                {"workout_history": self.history},
-                file,
-                indent=4
-            )
-
+        self.store.save_history(self.history)
 
     def save_current_rep(self, status=None):
         if status is not None:
@@ -1926,7 +1339,6 @@ class RaiderTrainerApp(ctk.CTk):
                 "form_feedback": feedback_label
             })
 
-        # Find or create the record for this active workout using a stable session_id
         if not self.workout.get("session_id"):
             session_id = secrets.token_hex(8)
             record = {
@@ -1968,6 +1380,10 @@ class RaiderTrainerApp(ctk.CTk):
 
         self.save_exercise_history()
 
+    # =====================================================
+    # WORKOUT ANALYTICS SUMMARY
+    # =====================================================
+
     def show_workout_completed(self, back_command=None):
         self.clear_screen()
 
@@ -1992,7 +1408,6 @@ class RaiderTrainerApp(ctk.CTk):
         duration_sec = max(1, int(self.workout.get("duration_seconds", 1)))
         rep_feedback = self.workout.get("rep_feedback", [])
 
-        # Parse numeric weight and unit for total volume calculation
         weight_parts = str(weight_str).split()
         try:
             unit_weight = float(weight_parts[0])
@@ -2007,7 +1422,6 @@ class RaiderTrainerApp(ctk.CTk):
             else round(total_volume, 2)
         )
 
-        # Completion & weighted form accuracy metrics
         completion_pct = min(
             100,
             round((total_done / planned_reps) * 100)
@@ -2027,7 +1441,6 @@ class RaiderTrainerApp(ctk.CTk):
         mins, secs = divmod(duration_sec, 60)
         duration_text = f"{mins}m {secs:02d}s" if mins > 0 else f"{secs}s"
 
-        # Group rep feedback by set number
         reps_by_set = {s: [] for s in range(1, target_sets + 1)}
         for entry in rep_feedback:
             s_num = entry.get("set_number", 1)
@@ -2038,7 +1451,6 @@ class RaiderTrainerApp(ctk.CTk):
             if len(reps_by_set.get(s_num, [])) >= target_reps_per_set
         )
 
-        # Accurate status classification
         if ended_early:
             badge_text = "ENDED EARLY"
             badge_bg = "#4B252A"
@@ -2082,9 +1494,7 @@ class RaiderTrainerApp(ctk.CTk):
             pady=(5, 25)
         )
 
-        # -------------------------------------------------
         # 1. HEADER & STATUS BANNER
-        # -------------------------------------------------
         header_card = self.card(scroll)
         header_card.pack(fill="x", pady=(0, 14))
 
@@ -2125,9 +1535,7 @@ class RaiderTrainerApp(ctk.CTk):
             text_color=GRAY
         ).pack(anchor="w", padx=25, pady=(0, 20))
 
-        # -------------------------------------------------
-        # 2. TOP KPI METRIC CARDS (4-COLUMN ROW)
-        # -------------------------------------------------
+        # 2. TOP KPI METRIC CARDS
         kpi_row = ctk.CTkFrame(scroll, fg_color="transparent")
         kpi_row.pack(fill="x", pady=(0, 14))
 
@@ -2142,30 +1550,10 @@ class RaiderTrainerApp(ctk.CTk):
         )
 
         kpis = [
-            (
-                "FORM SCORE",
-                form_score_text,
-                "Weighted accuracy",
-                score_color
-            ),
-            (
-                "COMPLETION",
-                f"{completion_pct}%",
-                f"{total_done} / {planned_reps} reps",
-                comp_color
-            ),
-            (
-                "TOTAL VOLUME",
-                f"{formatted_volume} {unit_label}",
-                f"@ {weight_str} per rep",
-                MINT
-            ),
-            (
-                "ACTIVE DURATION",
-                duration_text,
-                pace_text,
-                WHITE
-            )
+            ("FORM SCORE", form_score_text, "Weighted accuracy", score_color),
+            ("COMPLETION", f"{completion_pct}%", f"{total_done} / {planned_reps} reps", comp_color),
+            ("TOTAL VOLUME", f"{formatted_volume} {unit_label}", f"@ {weight_str} per rep", MINT),
+            ("ACTIVE DURATION", duration_text, pace_text, WHITE)
         ]
 
         for idx, (title_txt, main_val, sub_txt, val_color) in enumerate(kpis):
@@ -2198,9 +1586,7 @@ class RaiderTrainerApp(ctk.CTk):
                 text_color=GRAY
             ).pack(anchor="w", padx=18, pady=(2, 16))
 
-        # -------------------------------------------------
         # 3. FORM QUALITY BREAKDOWN
-        # -------------------------------------------------
         breakdown_card = self.card(scroll)
         breakdown_card.pack(fill="x", pady=(0, 14))
 
@@ -2254,9 +1640,7 @@ class RaiderTrainerApp(ctk.CTk):
                 text_color=WHITE
             ).pack(anchor="w", padx=18, pady=(0, 12))
 
-        # -------------------------------------------------
         # 4. SET-BY-SET & REP-BY-REP BREAKDOWN
-        # -------------------------------------------------
         sets_card = self.card(scroll)
         sets_card.pack(fill="x", pady=(0, 14))
 
@@ -2270,28 +1654,18 @@ class RaiderTrainerApp(ctk.CTk):
         for s_num in range(1, target_sets + 1):
             s_reps = reps_by_set.get(s_num, [])
             s_done = len(s_reps)
-            s_corr = sum(
-                1 for r in s_reps if r.get("form_feedback") == "Correct"
-            )
-            s_inter = sum(
-                1 for r in s_reps if r.get("form_feedback") == "Intermediate"
-            )
-            s_wrong = sum(
-                1 for r in s_reps if r.get("form_feedback") == "Incorrect"
-            )
+            s_corr = sum(1 for r in s_reps if r.get("form_feedback") == "Correct")
+            s_inter = sum(1 for r in s_reps if r.get("form_feedback") == "Intermediate")
+            s_wrong = sum(1 for r in s_reps if r.get("form_feedback") == "Incorrect")
 
             if s_done >= target_reps_per_set:
                 s_status = "COMPLETED"
                 s_status_color = SUCCESS
             elif s_done > 0:
-                s_status = (
-                    "ENDED EARLY" if ended_early else "SKIPPED PARTIAL"
-                )
+                s_status = "ENDED EARLY" if ended_early else "SKIPPED PARTIAL"
                 s_status_color = ORANGE
             else:
-                s_status = (
-                    "NOT REACHED" if ended_early else "SKIPPED"
-                )
+                s_status = "NOT REACHED" if ended_early else "SKIPPED"
                 s_status_color = RED
 
             s_score_txt = (
@@ -2351,17 +1725,15 @@ class RaiderTrainerApp(ctk.CTk):
 
         ctk.CTkFrame(sets_card, height=12, fg_color="transparent").pack()
 
-        # -------------------------------------------------
         # 5. COACHING TAKEAWAY
-        # -------------------------------------------------
         insight_card = self.card(scroll)
         insight_card.pack(fill="x", pady=(0, 18))
 
         if total_done == 0:
             coaching_tip = (
                 "No reps were tracked during this session. Make sure to click "
-                "START POSE TRACKING and keep your shoulders, elbows, and wrists "
-                "inside the camera frame before starting your first rep."
+                "START POSE TRACKING and keep your tracked joints inside the "
+                "camera frame before starting your first rep."
             )
         elif ended_early or sets_skipped > 0:
             coaching_tip = (
@@ -2371,24 +1743,10 @@ class RaiderTrainerApp(ctk.CTk):
                 f"next time to finish every set with clean form."
             )
         elif wrong > correct:
-            if exercise == "Bicep Curl":
-                coaching_tip = (
-                    "Several reps did not reach full range of motion. Lower the "
-                    "dumbbells until your arms are nearly straight (>150°) and curl "
-                    "all the way up (≤30°) without swinging your elbows."
-                )
-            elif exercise == "Lateral Raise":
-                coaching_tip = (
-                    "Several reps stopped below shoulder height. Raise both arms "
-                    "smoothly out to your sides until they reach parallel (≥75° "
-                    "abduction) and lower with control back to your sides (<25°)."
-                )
-            else:
-                coaching_tip = (
-                    "Several reps stopped short of full overhead extension. Press "
-                    "the dumbbells smoothly until your elbows reach ≥160° at the top "
-                    "and lower under control below 125°."
-                )
+            coaching_tip = EXERCISES.get(exercise, {}).get(
+                "coaching_wrong_tip",
+                "Focus on controlled full range of motion on every repetition."
+            )
         elif intermediate >= correct:
             coaching_tip = (
                 "Most of your reps landed in the Intermediate zone—you are close "
@@ -2418,9 +1776,7 @@ class RaiderTrainerApp(ctk.CTk):
             justify="left"
         ).pack(anchor="w", padx=25, pady=(0, 18))
 
-        # -------------------------------------------------
         # 6. NAVIGATION BUTTONS
-        # -------------------------------------------------
         nav_row = ctk.CTkFrame(scroll, fg_color="transparent")
         nav_row.pack(pady=(4, 15))
 
@@ -2448,6 +1804,9 @@ class RaiderTrainerApp(ctk.CTk):
         )
         history_btn.pack(side="left", padx=10)
 
+    # =====================================================
+    # COMMON UI HELPERS
+    # =====================================================
 
     def clear_screen(self):
         self.stop_pose_tracking()
@@ -2465,31 +1824,24 @@ class RaiderTrainerApp(ctk.CTk):
         self.destroy()
 
     def load_logo(self):
-
         logo_path = (
-    Path(__file__).resolve().parent
-    / "assets"
-    / "raider_trainer_logo.png"
+            Path(__file__).resolve().parent
+            / "assets"
+            / "raider_trainer_logo.png"
         )
 
         if logo_path.exists():
-
             try:
-
                 image = Image.open(logo_path)
-
                 return ctk.CTkImage(
                     light_image=image,
                     dark_image=image,
                     size=(380, 290)
                 )
-
             except Exception:
-
                 return None
 
         return None
-
 
     def button(
         self,
@@ -2499,25 +1851,16 @@ class RaiderTrainerApp(ctk.CTk):
         width=220,
         color=GREEN
     ):
-
         return ctk.CTkButton(
-
             parent,
-
             text=text,
-
             command=command,
-
             width=width,
             height=48,
-
             corner_radius=12,
-
             fg_color=color,
             hover_color=GREEN_HOVER,
-
             text_color=WHITE,
-
             font=("Arial", 14, "bold")
         )
 
@@ -2596,32 +1939,23 @@ class RaiderTrainerApp(ctk.CTk):
         return entry
 
     def card(self, parent):
-
         return ctk.CTkFrame(
-
             parent,
-
             fg_color=CARD,
-
             corner_radius=18,
-
             border_width=1,
-
             border_color=BORDER
         )
-
 
     def top_bar(
         self,
         title,
         back_function=None
     ):
-
         bar = ctk.CTkFrame(
             self,
             fg_color="transparent"
         )
-
         bar.pack(
             fill="x",
             padx=35,
@@ -2629,51 +1963,34 @@ class RaiderTrainerApp(ctk.CTk):
         )
 
         if back_function:
-
             back = ctk.CTkButton(
-
                 bar,
-
                 text="Back",
-
                 command=back_function,
-
                 width=100,
                 height=38,
-
                 fg_color=CARD_LIGHT,
-
                 hover_color="#29342F",
-
                 corner_radius=10
             )
-
             back.pack(side="left")
 
-
         title_label = ctk.CTkLabel(
-
             bar,
-
             text=title,
-
             font=("Arial", 25, "bold"),
-
             text_color=WHITE
         )
-
         title_label.pack(
             side="left",
             padx=20
         )
-
 
     # =====================================================
     # WELCOME PAGE
     # =====================================================
 
     def show_welcome(self):
-
         self.clear_screen()
 
         self.bind(
@@ -2685,7 +2002,6 @@ class RaiderTrainerApp(ctk.CTk):
             self,
             fg_color="transparent"
         )
-
         main.pack(
             fill="both",
             expand=True,
@@ -2693,132 +2009,85 @@ class RaiderTrainerApp(ctk.CTk):
             pady=45
         )
 
-
-        # LEFT SIDE
-
         left = ctk.CTkFrame(
             main,
             fg_color="transparent"
         )
-
         left.pack(
             side="left",
             fill="both",
             expand=True
         )
 
-
         ctk.CTkLabel(
-
             left,
-
             text="TRAIN SMARTER.",
-
             font=("Arial", 46, "bold"),
-
             text_color=WHITE
-
         ).pack(
             anchor="w",
             pady=(150, 0)
         )
 
-
         ctk.CTkLabel(
-
             left,
-
             text="MOVE BETTER.",
-
             font=("Arial", 46, "bold"),
-
             text_color=MINT
-
         ).pack(anchor="w")
 
-
         ctk.CTkLabel(
-
             left,
-
             text=(
                 "Track your workouts, monitor your form,\n"
                 "and improve every repetition."
             ),
-
             font=("Arial", 17),
-
             text_color=GRAY,
-
             justify="left"
-
         ).pack(
             anchor="w",
             pady=(20, 30)
         )
 
-
         self.button(
-
             left,
-
             "GET STARTED",
-
             self.show_login,
-
             width=230
-
         ).pack(anchor="w")
-
-
-        # RIGHT SIDE
 
         right = ctk.CTkFrame(
             main,
             fg_color="transparent"
         )
-
         right.pack(
             side="right",
             fill="both",
             expand=True
         )
 
-
         if self.logo:
-
             logo_label = ctk.CTkLabel(
-
                 right,
-
                 image=self.logo,
-
                 text=""
             )
-
         else:
-
             logo_label = ctk.CTkLabel(
-
                 right,
-
                 text="RAIDER\nTRAINER",
-
                 font=("Arial", 50, "bold"),
-
                 text_color=MINT
             )
 
-
         logo_label.pack(expand=True)
-
 
     # =====================================================
     # LOGIN PAGE
     # =====================================================
 
     def show_login(self):
-
         self.clear_screen()
 
         self.top_bar(
@@ -2831,80 +2100,54 @@ class RaiderTrainerApp(ctk.CTk):
             lambda event: self.show_welcome()
         )
 
-
         container = ctk.CTkFrame(
             self,
             fg_color="transparent"
         )
-
         container.pack(
             fill="both",
             expand=True
         )
 
-
         login_card = self.card(container)
-
         login_card.configure(
             width=460,
             height=450
         )
-
         login_card.pack(expand=True)
-
         login_card.pack_propagate(False)
 
-
         ctk.CTkLabel(
-
             login_card,
-
             text="WELCOME BACK",
-
             font=("Arial", 28, "bold"),
-
             text_color=WHITE
-
         ).pack(
             pady=(45, 8)
         )
 
-
         ctk.CTkLabel(
-
             login_card,
-
             text="Sign in to continue your training.",
-
             font=("Arial", 14),
-
             text_color=GRAY
-
         ).pack(
             pady=(0, 25)
         )
 
-
         self.username_entry = ctk.CTkEntry(
-
             login_card,
-
             placeholder_text="Username",
-
             width=330,
             height=46,
-
             fg_color=CARD_LIGHT,
-
             border_color=BORDER
         )
-
         self.username_entry.pack(pady=8)
         self.username_entry.bind(
             "<Return>",
             lambda event: self.password_entry.focus_set()
         )
-
 
         self.password_entry = self.password_field(
             login_card,
@@ -2915,93 +2158,52 @@ class RaiderTrainerApp(ctk.CTk):
             on_submit=self.login
         )
 
-
         self.login_message = ctk.CTkLabel(
-
             login_card,
-
             text="",
-
             text_color=RED,
-
             font=("Arial", 12)
         )
-
         self.login_message.pack(pady=5)
 
-
         self.button(
-
             login_card,
-
             "SIGN IN",
-
             self.login,
-
             width=330
-
         ).pack(pady=8)
 
-
         create_button = ctk.CTkButton(
-
             login_card,
-
             text="CREATE ACCOUNT",
-
             command=self.show_create_account,
-
             width=330,
             height=44,
-
             corner_radius=12,
-
             fg_color="transparent",
-
             hover_color=CARD_LIGHT,
-
             border_width=1,
-
             border_color=GREEN,
-
             text_color=MINT
         )
-
         create_button.pack(pady=5)
 
         self.after(50, self.username_entry.focus_set)
-
-
-
 
     # =====================================================
     # LOGIN LOGIC
     # =====================================================
 
     def login(self):
+        username = self.username_entry.get().strip()
+        password = self.password_entry.get()
 
-        username = (
-            self.username_entry
-            .get()
-            .strip()
-        )
-
-        password = (
-            self.password_entry
-            .get()
-        )
-
-
-        if (
-            not username
-            or not password
-        ):
+        if not username or not password:
             self.login_message.configure(
                 text="Enter both username and password.",
                 text_color=RED
             )
             return
-
 
         if username not in self.users:
             self.login_message.configure(
@@ -3010,9 +2212,7 @@ class RaiderTrainerApp(ctk.CTk):
             )
             return
 
-
         user = self.users[username]
-
 
         if user.get("locked", False):
             self.login_message.configure(
@@ -3021,15 +2221,11 @@ class RaiderTrainerApp(ctk.CTk):
             )
             return
 
-
         if not self.verify_password(
             user.get("password", ""),
             password
         ):
-            user["attempts"] = (
-                user.get("attempts", 0) + 1
-            )
-
+            user["attempts"] = user.get("attempts", 0) + 1
             remaining = 3 - user["attempts"]
 
             if remaining <= 0:
@@ -3047,7 +2243,6 @@ class RaiderTrainerApp(ctk.CTk):
                 )
             return
 
-
         user["attempts"] = 0
 
         if "$" not in user.get("password", ""):
@@ -3056,7 +2251,6 @@ class RaiderTrainerApp(ctk.CTk):
         self.save_users()
         self.current_user = username
 
-
         if user.get("role") == "admin":
             self.show_admin()
         elif user.get("must_change_password", False):
@@ -3064,13 +2258,11 @@ class RaiderTrainerApp(ctk.CTk):
         else:
             self.show_dashboard()
 
-
     # =====================================================
     # CREATE ACCOUNT
     # =====================================================
 
     def show_create_account(self):
-
         self.clear_screen()
 
         self.top_bar(
@@ -3083,84 +2275,57 @@ class RaiderTrainerApp(ctk.CTk):
             lambda event: self.show_login()
         )
 
-
         container = ctk.CTkFrame(
             self,
             fg_color="transparent"
         )
-
         container.pack(
             fill="both",
             expand=True
         )
 
-
         create_card = self.card(container)
-
         create_card.configure(
             width=520,
             height=540
         )
-
         create_card.pack(expand=True)
-
         create_card.pack_propagate(False)
 
-
         ctk.CTkLabel(
-
             create_card,
-
             text="CREATE YOUR ACCOUNT",
-
             font=("Arial", 26, "bold"),
-
             text_color=WHITE
-
         ).pack(
             pady=(40, 10)
         )
 
-
         ctk.CTkLabel(
-
             create_card,
-
             text=(
                 "Username: exactly 8 lowercase letters\n"
                 "Password: exactly 12 characters\n"
                 "Must include uppercase, lowercase, number and symbol"
             ),
-
             font=("Arial", 12),
-
             text_color=GRAY,
-
             justify="center"
-
         ).pack(pady=(0, 20))
 
-
         self.new_username = ctk.CTkEntry(
-
             create_card,
-
             placeholder_text="Username",
-
             width=350,
             height=45,
-
             fg_color=CARD_LIGHT,
-
             border_color=BORDER
         )
-
         self.new_username.pack(pady=7)
         self.new_username.bind(
             "<Return>",
             lambda event: self.new_password.focus_set()
         )
-
 
         self.new_password = self.password_field(
             create_card,
@@ -3171,7 +2336,6 @@ class RaiderTrainerApp(ctk.CTk):
             on_submit=lambda: self.confirm_password.focus_set()
         )
 
-
         self.confirm_password = self.password_field(
             create_card,
             placeholder="Confirm Password",
@@ -3181,111 +2345,60 @@ class RaiderTrainerApp(ctk.CTk):
             on_submit=self.create_account
         )
 
-
         self.create_message = ctk.CTkLabel(
-
             create_card,
-
             text="",
-
             text_color=RED,
-
             font=("Arial", 12)
         )
-
         self.create_message.pack(pady=5)
 
-
         self.button(
-
             create_card,
-
             "CREATE ACCOUNT",
-
             self.create_account,
-
             width=350
-
         ).pack(pady=10)
 
         self.after(50, self.new_username.focus_set)
 
-
     def password_valid(self, password):
-
         return (
-
             len(password) == 12
-
-            and re.search(
-                r"[A-Z]",
-                password
-            )
-
-            and re.search(
-                r"[a-z]",
-                password
-            )
-
-            and re.search(
-                r"\d",
-                password
-            )
-
-            and re.search(
-                r"[^A-Za-z0-9]",
-                password
-            )
+            and re.search(r"[A-Z]", password)
+            and re.search(r"[a-z]", password)
+            and re.search(r"\d", password)
+            and re.search(r"[^A-Za-z0-9]", password)
         )
 
-
     def create_account(self):
-
         username = self.new_username.get().strip()
-
         password = self.new_password.get()
-
         confirm = self.confirm_password.get()
 
-
-        if not re.fullmatch(
-            r"[a-z]{8}",
-            username
-        ):
-
+        if not re.fullmatch(r"[a-z]{8}", username):
             self.create_message.configure(
                 text="Username must be exactly 8 lowercase letters."
             )
-
             return
 
-
         if username in self.users:
-
             self.create_message.configure(
                 text="Username already exists."
             )
-
             return
 
-
         if not self.password_valid(password):
-
             self.create_message.configure(
                 text="Password does not meet the requirements."
             )
-
             return
 
-
         if password != confirm:
-
             self.create_message.configure(
                 text="Passwords do not match."
             )
-
             return
-
 
         self.users[username] = {
             "password": self.hash_password(password),
@@ -3296,12 +2409,10 @@ class RaiderTrainerApp(ctk.CTk):
         self.save_users()
 
         self.current_user = username
-
         self.show_dashboard()
 
-
     # =====================================================
-    # DASHBOARD
+    # CHANGE PASSWORD & DASHBOARD
     # =====================================================
 
     def show_change_password(self, forced=False):
@@ -3475,7 +2586,6 @@ class RaiderTrainerApp(ctk.CTk):
 
         self.show_dashboard()
 
-
     def compute_user_streak(self, user_history):
         valid_dates = set()
         for record in user_history:
@@ -3493,7 +2603,6 @@ class RaiderTrainerApp(ctk.CTk):
 
         sorted_dates = sorted(valid_dates)
 
-        # Longest historical consecutive-day streak
         longest = 1
         run = 1
         for idx in range(1, len(sorted_dates)):
@@ -3503,7 +2612,6 @@ class RaiderTrainerApp(ctk.CTk):
             else:
                 run = 1
 
-        # Current active streak (must include today or yesterday)
         today = datetime.now().date()
         latest = sorted_dates[-1]
         if (today - latest).days > 1:
@@ -3518,10 +2626,9 @@ class RaiderTrainerApp(ctk.CTk):
         return current, longest
 
     def compute_user_personal_records(self, user_history):
-        exercises = ["Bicep Curl", "Shoulder Press", "Lateral Raise"]
         prs = {}
 
-        for ex in exercises:
+        for ex in EXERCISE_NAMES:
             ex_records = [
                 r for r in user_history
                 if r.get("exercise") == ex
@@ -3580,41 +2687,30 @@ class RaiderTrainerApp(ctk.CTk):
         return prs
 
     def show_dashboard(self):
-
         self.clear_screen()
-
 
         header = ctk.CTkFrame(
             self,
             fg_color="transparent"
         )
-
         header.pack(
             fill="x",
             padx=50,
             pady=(24, 10)
         )
 
-
         left_header = ctk.CTkFrame(
             header,
             fg_color="transparent"
         )
-
-        left_header.pack(
-            side="left"
-        )
-
+        left_header.pack(side="left")
 
         ctk.CTkLabel(
             left_header,
             text=f"Welcome back, {self.current_user}",
             font=("Arial", 28, "bold"),
             text_color=WHITE
-        ).pack(
-            anchor="w"
-        )
-
+        ).pack(anchor="w")
 
         ctk.CTkLabel(
             left_header,
@@ -3626,15 +2722,11 @@ class RaiderTrainerApp(ctk.CTk):
             pady=(4, 0)
         )
 
-
         right_header = ctk.CTkFrame(
             header,
             fg_color="transparent"
         )
-
-        right_header.pack(
-            side="right"
-        )
+        right_header.pack(side="right")
 
         trends_header_btn = ctk.CTkButton(
             right_header,
@@ -3648,7 +2740,6 @@ class RaiderTrainerApp(ctk.CTk):
             text_color=WHITE,
             font=("Arial", 13, "bold")
         )
-
         trends_header_btn.pack(
             side="left",
             padx=(0, 10)
@@ -3668,12 +2759,10 @@ class RaiderTrainerApp(ctk.CTk):
             text_color=MINT,
             font=("Arial", 13, "bold")
         )
-
         routines_header_btn.pack(
             side="left",
             padx=(0, 10)
         )
-
 
         history_header_btn = ctk.CTkButton(
             right_header,
@@ -3689,12 +2778,10 @@ class RaiderTrainerApp(ctk.CTk):
             text_color=WHITE,
             font=("Arial", 13, "bold")
         )
-
         history_header_btn.pack(
             side="left",
             padx=(0, 10)
         )
-
 
         change_pw_btn = ctk.CTkButton(
             right_header,
@@ -3710,12 +2797,10 @@ class RaiderTrainerApp(ctk.CTk):
             text_color=MINT,
             font=("Arial", 13, "bold")
         )
-
         change_pw_btn.pack(
             side="left",
             padx=(0, 10)
         )
-
 
         logout_btn = ctk.CTkButton(
             right_header,
@@ -3731,14 +2816,9 @@ class RaiderTrainerApp(ctk.CTk):
             text_color=RED,
             font=("Arial", 13, "bold")
         )
-
-        logout_btn.pack(
-            side="left"
-        )
-
+        logout_btn.pack(side="left")
 
         # USER METRICS, STREAK & PERSONAL RECORDS
-
         user_history = [
             workout for workout in self.history
             if workout.get("username") == self.current_user
@@ -3784,13 +2864,11 @@ class RaiderTrainerApp(ctk.CTk):
             self,
             fg_color="transparent"
         )
-
         stats_row.pack(
             fill="x",
             padx=50,
             pady=(6, 12)
         )
-
 
         metrics = [
             ("WORKOUTS LOGGED", str(total_workouts), "All sessions", MINT),
@@ -3803,7 +2881,6 @@ class RaiderTrainerApp(ctk.CTk):
                 ORANGE if current_streak > 0 else GRAY
             )
         ]
-
 
         for idx, (label_txt, value_txt, sub_txt, accent_color) in enumerate(metrics):
             metric_card = self.card(stats_row)
@@ -3846,9 +2923,7 @@ class RaiderTrainerApp(ctk.CTk):
                 pady=(1, 12)
             )
 
-
         # PERSONAL RECORDS (PRs) STRIP
-
         prs = self.compute_user_personal_records(user_history)
 
         pr_row = ctk.CTkFrame(
@@ -3861,15 +2936,14 @@ class RaiderTrainerApp(ctk.CTk):
             pady=(0, 12)
         )
 
-        pr_exercises = ["Bicep Curl", "Shoulder Press", "Lateral Raise"]
-        for idx, ex_name in enumerate(pr_exercises):
+        for idx, ex_name in enumerate(EXERCISE_NAMES):
             ex_pr = prs[ex_name]
             pr_card = self.card(pr_row)
             pr_card.pack(
                 side="left",
                 fill="x",
                 expand=True,
-                padx=(0 if idx == 0 else 8, 0 if idx == 2 else 8)
+                padx=(0 if idx == 0 else 8, 0 if idx == len(EXERCISE_NAMES) - 1 else 8)
             )
 
             pr_top = ctk.CTkFrame(pr_card, fg_color="transparent")
@@ -3900,14 +2974,11 @@ class RaiderTrainerApp(ctk.CTk):
                 text_color=WHITE
             ).pack(anchor="w", padx=20, pady=(0, 12))
 
-
-        # PRIMARY ACTION CARDS
-
+        # PRIMARY ACTION CARDS (Driven by EXERCISES registry)
         cards_row = ctk.CTkFrame(
             self,
             fg_color="transparent"
         )
-
         cards_row.pack(
             fill="both",
             expand=True,
@@ -3915,44 +2986,19 @@ class RaiderTrainerApp(ctk.CTk):
             pady=(4, 28)
         )
 
-
-        actions = [
-            (
-                "BICEP CURL",
-                "Configure weight, sets, and reps, then launch live AI bicep curl form tracking.",
-                "START BICEP CURL",
-                lambda: self.show_workout_setup("Bicep Curl"),
-                GREEN
-            ),
-            (
-                "SHOULDER PRESS",
-                "Configure weight, sets, and reps, then launch live AI shoulder press form tracking.",
-                "START SHOULDER PRESS",
-                lambda: self.show_workout_setup("Shoulder Press"),
-                GREEN
-            ),
-            (
-                "LATERAL RAISE",
-                "Configure weight, sets, and reps, then launch live AI shoulder abduction tracking.",
-                "START LATERAL RAISE",
-                lambda: self.show_workout_setup("Lateral Raise"),
-                GREEN
-            )
-        ]
-
-
-        for idx, (title_txt, desc_txt, btn_txt, cmd, btn_color) in enumerate(actions):
+        for idx, ex_name in enumerate(EXERCISE_NAMES):
+            cfg = EXERCISES[ex_name]
             action_card = self.card(cards_row)
             action_card.pack(
                 side="left",
                 fill="both",
                 expand=True,
-                padx=(0 if idx == 0 else 8, 0 if idx == 2 else 8)
+                padx=(0 if idx == 0 else 8, 0 if idx == len(EXERCISE_NAMES) - 1 else 8)
             )
 
             ctk.CTkLabel(
                 action_card,
-                text=title_txt,
+                text=cfg["upper"],
                 font=("Arial", 20, "bold"),
                 text_color=WHITE
             ).pack(
@@ -3963,7 +3009,7 @@ class RaiderTrainerApp(ctk.CTk):
 
             ctk.CTkLabel(
                 action_card,
-                text=desc_txt,
+                text=cfg["short_desc"],
                 font=("Arial", 13),
                 text_color=GRAY,
                 wraplength=260,
@@ -3976,25 +3022,21 @@ class RaiderTrainerApp(ctk.CTk):
 
             btn = ctk.CTkButton(
                 action_card,
-                text=btn_txt,
-                command=cmd,
+                text=cfg["button_text"],
+                command=lambda e=ex_name: self.show_workout_setup(e),
                 height=44,
                 corner_radius=12,
-                fg_color=btn_color,
-                hover_color=GREEN_HOVER if btn_color == GREEN else "#29342F",
-                border_width=0 if btn_color == GREEN else 1,
-                border_color=BORDER,
-                text_color=WHITE if btn_color == GREEN else MINT,
+                fg_color=GREEN,
+                hover_color=GREEN_HOVER,
+                text_color=WHITE,
                 font=("Arial", 13, "bold")
             )
-
             btn.pack(
                 side="bottom",
                 fill="x",
                 padx=24,
                 pady=18
             )
-
 
     # =====================================================
     # WORKOUT SETUP
@@ -4005,7 +3047,6 @@ class RaiderTrainerApp(ctk.CTk):
         exercise,
         preset=None
     ):
-
         self.clear_screen()
 
         self.top_bar(
@@ -4013,106 +3054,71 @@ class RaiderTrainerApp(ctk.CTk):
             self.show_dashboard
         )
 
-
         setup_card = self.card(self)
-
         setup_card.configure(
             width=700,
             height=705
         )
-
         setup_card.pack(
             expand=True,
             pady=6
         )
-
         setup_card.pack_propagate(False)
 
-
         ctk.CTkLabel(
-
             setup_card,
-
             text=exercise.upper(),
-
             font=("Arial", 28, "bold"),
-
             text_color=WHITE
-
         ).pack(
             pady=(14, 2)
         )
 
-
         ctk.CTkLabel(
-
             setup_card,
-
             text="Configure your workout or save a reusable preset",
-
             text_color=GRAY,
-
             font=("Arial", 13)
-
         ).pack(
             pady=(0, 8)
         )
 
-
         ctk.CTkLabel(
-
             setup_card,
-
             text="Detected Weight",
-
             text_color=GRAY
-
         ).pack()
 
         self.detected_weight = (
             preset.get("weight") if isinstance(preset, dict) else None
         )
 
-
         self.weight_label = ctk.CTkLabel(
-
             setup_card,
-
             text=(
                 self.detected_weight
                 if self.detected_weight
                 else "No weight Detected"
             ),
-
             width=320,
             height=42,
-
             fg_color=CARD_LIGHT,
-
             corner_radius=10,
-
             text_color=SUCCESS if self.detected_weight else GRAY,
-
             font=("Arial", 14, "bold")
         )
-
         self.weight_label.pack(
             pady=(3, 5)
         )
 
         self.button(
-
             setup_card,
-
             "SCAN DUMBBELL WEIGHT",
-
             self.scanWeight,
-
             width=320
         ).pack(
             pady=(0, 6)
         )
-
 
         manual_row = ctk.CTkFrame(
             setup_card,
@@ -4168,13 +3174,11 @@ class RaiderTrainerApp(ctk.CTk):
         )
         set_weight_btn.pack(side="left")
 
-
         self.reps = self.number_entry(
             setup_card,
             "Repetitions",
             str(preset.get("reps", 10)) if isinstance(preset, dict) else "10"
         )
-
 
         self.rest = self.number_entry(
             setup_card,
@@ -4182,15 +3186,12 @@ class RaiderTrainerApp(ctk.CTk):
             str(preset.get("rest", 30)) if isinstance(preset, dict) else "30"
         )
 
-
         self.sets = self.number_entry(
             setup_card,
             "Sets",
             str(preset.get("sets", 3)) if isinstance(preset, dict) else "3"
         )
 
-
-        # Save Routine Preset Row
         preset_row = ctk.CTkFrame(
             setup_card,
             fg_color="transparent"
@@ -4229,38 +3230,25 @@ class RaiderTrainerApp(ctk.CTk):
         )
         save_preset_btn.pack(side="left")
 
-
         self.setup_message = ctk.CTkLabel(
-
             setup_card,
-
             text=(
                 f"Loaded preset: {preset['name']}"
                 if isinstance(preset, dict) and preset.get("name")
                 else ""
             ),
-
             text_color=MINT if isinstance(preset, dict) else RED
         )
-
         self.setup_message.pack(pady=(2, 2))
 
-
         self.button(
-
             setup_card,
-
             "CONTINUE",
-
-            lambda:
-                self.save_setup(exercise),
-
+            lambda: self.save_setup(exercise),
             width=320
-
         ).pack(
             pady=6
         )
-
 
     def number_entry(
         self,
@@ -4268,42 +3256,21 @@ class RaiderTrainerApp(ctk.CTk):
         label,
         default
     ):
-
         ctk.CTkLabel(
-
             parent,
-
             text=label,
-
             text_color=GRAY,
-
             font=("Arial", 12, "bold")
-
         ).pack()
 
-
         entry = ctk.CTkEntry(
-
             parent,
-
             width=320,
             height=40,
-
             fg_color=CARD_LIGHT
         )
-
-
-        entry.insert(
-            0,
-            default
-        )
-
-
-        entry.pack(
-            pady=(4, 12)
-        )
-
-
+        entry.insert(0, default)
+        entry.pack(pady=(4, 12))
         return entry
 
     def save_routine_preset(self, exercise):
@@ -4342,7 +3309,6 @@ class RaiderTrainerApp(ctk.CTk):
             )
             return
 
-        # Overwrite if user already has a preset with the same name
         existing = next(
             (
                 item for item in self.routines
@@ -4378,33 +3344,16 @@ class RaiderTrainerApp(ctk.CTk):
             text_color=SUCCESS
         )
 
-
     def save_setup(
         self,
         exercise
     ):
-
         try:
+            reps = int(self.reps.get())
+            rest = int(self.rest.get())
+            sets = int(self.sets.get())
 
-            reps = int(
-                self.reps.get()
-            )
-
-            rest = int(
-                self.rest.get()
-            )
-
-            sets = int(
-                self.sets.get()
-            )
-
-            if reps < 1:
-                raise ValueError
-
-            if rest < 1:
-                raise ValueError
-
-            if sets < 1:
+            if reps < 1 or rest < 1 or sets < 1:
                 raise ValueError
 
         except ValueError:
@@ -4444,17 +3393,11 @@ class RaiderTrainerApp(ctk.CTk):
 
         self.show_correct_form()
 
-
-    # =====================================================
-    # CORRECT FORM PAGE
-    # =====================================================
-
     # =====================================================
     # CORRECT FORM PAGE
     # =====================================================
 
     def show_correct_form(self):
-
         self.clear_screen()
 
         self.top_bar(
@@ -4462,105 +3405,36 @@ class RaiderTrainerApp(ctk.CTk):
             self.show_dashboard
         )
 
-
         form_card = self.card(self)
-
         form_card.configure(
             width=800,
             height=620
         )
-
-        form_card.pack(
-            expand=True
-        )
-
+        form_card.pack(expand=True)
         form_card.pack_propagate(False)
 
         exercise = self.workout["exercise"]
-
-        if exercise == "Shoulder Press":
-
-            title = "SHOULDER PRESS"
-
-            instructions = (
-                "BEFORE YOU BEGIN\n\n"
-                "1. Stand with a stable stance.\n\n"
-                "2. Keep your torso controlled.\n\n"
-                "3. Avoid excessive backward leaning.\n\n"
-                "4. Press in a comfortable range.\n\n"
-                "5. Keep your wrists reasonably aligned "
-                "over your elbows.\n\n"
-                "6. Do not force your elbows or shoulders "
-                "into a locked position.\n\n"
-                "7. Stop if you experience pain or "
-                "unusual discomfort."
-            )
-
-        elif exercise == "Bicep Curl":
-
-            title = "BICEP CURL"
-
-            instructions = (
-                "BEFORE YOU BEGIN\n\n"
-                "1. Stand in a stable position.\n\n"
-                "2. Keep your torso controlled.\n\n"
-                "3. Keep your upper arms reasonably steady.\n\n"
-                "4. Curl the weights in a controlled way.\n\n"
-                "5. Lower the weights slowly.\n\n"
-                "6. Avoid swinging your body.\n\n"
-                "7. Stop if you experience pain or "
-                "unusual discomfort."
-            )
-
-        elif exercise == "Lateral Raise":
-
-            title = "LATERAL RAISE"
-
-            instructions = (
-                "BEFORE YOU BEGIN\n\n"
-                "1. Stand tall facing the camera with feet shoulder-width apart.\n\n"
-                "2. Keep your hips, shoulders, and wrists visible in frame.\n\n"
-                "3. Maintain a slight, comfortable bend in your elbows.\n\n"
-                "4. Raise both arms out to your sides until parallel with the floor.\n\n"
-                "5. Avoid shrugging your shoulders or swinging your torso.\n\n"
-                "6. Lower the weights slowly back to your sides with control.\n\n"
-                "7. Stop if you experience shoulder pinching or discomfort."
-            )
-
-        else:
-            title = exercise.upper()
-
-            instructions = (
-                "Review your exercise technique before "
-                "starting your workout."
-            )
-
+        cfg = EXERCISES.get(exercise, {})
+        title = cfg.get("upper", exercise.upper())
+        instructions = cfg.get(
+            "instructions",
+            "Review your exercise technique before starting your workout."
+        )
 
         ctk.CTkLabel(
-
             form_card,
-
             text=title,
-
             font=("Arial", 28, "bold"),
-
             text_color=WHITE
-
         ).pack(
             pady=(25, 8)
         )
 
-
         ctk.CTkLabel(
-
             form_card,
-
             text="Exercise Technique Guide",
-
             font=("Arial", 15),
-
             text_color=GRAY,
-
         ).pack(
             pady=(0, 12)
         )
@@ -4586,28 +3460,20 @@ class RaiderTrainerApp(ctk.CTk):
             wraplength=680
         ).pack(pady=(8, 4))
 
-
         self.button(
-
             form_card,
-
             "START WORKOUT",
-
             self.show_active_workout,
-
             width=260
-
         ).pack(
             pady=18
         )
-
 
     # =====================================================
     # ACTIVE WORKOUT
     # =====================================================
 
     def show_active_workout(self):
-
         self.clear_screen()
 
         self.top_bar(
@@ -4620,12 +3486,10 @@ class RaiderTrainerApp(ctk.CTk):
             self.selected_camera_index = available_cameras[0]
         camera_options = [f"Camera {idx}" for idx in available_cameras]
 
-
         main = ctk.CTkFrame(
             self,
             fg_color="transparent"
         )
-
         main.pack(
             fill="both",
             expand=True,
@@ -4633,11 +3497,8 @@ class RaiderTrainerApp(ctk.CTk):
             pady=(10, 35)
         )
 
-
         # CAMERA
-
         camera = self.card(main)
-
         camera.pack(
             side="left",
             fill="both",
@@ -4720,20 +3581,17 @@ class RaiderTrainerApp(ctk.CTk):
         self.camera_selector.set(f"Camera {self.selected_camera_index}")
         self.camera_selector.pack(side="right", padx=(0, 8))
 
-
         camera_box = ctk.CTkFrame(
             camera,
             fg_color="#060907",
             corner_radius=14
         )
-
         camera_box.pack(
             fill="both",
             expand=True,
             padx=25,
             pady=(0, 25)
         )
-
 
         self.camera_label = ctk.CTkLabel(
             camera_box,
@@ -4745,7 +3603,6 @@ class RaiderTrainerApp(ctk.CTk):
             font=("Arial", 17, "bold"),
             text_color="#5B6E66"
         )
-
         self.camera_label.pack(
             expand=True,
             fill="both",
@@ -4753,33 +3610,27 @@ class RaiderTrainerApp(ctk.CTk):
             pady=20
         )
 
-
         # RIGHT PANEL
-
         panel = self.card(main)
-
-        panel.configure(
-            width=360
-        )
-
+        panel.configure(width=360)
         panel.pack(
             side="right",
             fill="y",
             padx=(12, 0)
         )
-
         panel.pack_propagate(False)
 
+        exercise_name = self.workout["exercise"]
+        cfg = EXERCISES.get(exercise_name, {})
 
         ctk.CTkLabel(
             panel,
-            text=self.workout["exercise"].upper(),
+            text=cfg.get("upper", exercise_name.upper()),
             font=("Arial", 22, "bold"),
             text_color=WHITE
         ).pack(
             pady=(22, 4)
         )
-
 
         self.set_label = ctk.CTkLabel(
             panel,
@@ -4787,11 +3638,7 @@ class RaiderTrainerApp(ctk.CTk):
             font=("Arial", 14, "bold"),
             text_color=MINT
         )
-
-        self.set_label.pack(
-            pady=4
-        )
-
+        self.set_label.pack(pady=4)
 
         self.rep_label = ctk.CTkLabel(
             panel,
@@ -4799,11 +3646,9 @@ class RaiderTrainerApp(ctk.CTk):
             font=("Arial", 44, "bold"),
             text_color=WHITE
         )
-
         self.rep_label.pack(
             pady=(12, 4)
         )
-
 
         ctk.CTkLabel(
             panel,
@@ -4813,7 +3658,6 @@ class RaiderTrainerApp(ctk.CTk):
         ).pack(
             pady=(0, 14)
         )
-
 
         self.form_status = ctk.CTkLabel(
             panel,
@@ -4825,25 +3669,21 @@ class RaiderTrainerApp(ctk.CTk):
             font=("Arial", 13, "bold"),
             text_color=GRAY
         )
-
         self.form_status.pack(
             pady=(0, 10)
         )
 
-
         self.pose_feedback_label = ctk.CTkLabel(
             panel,
-            text="Position your shoulders, elbows & wrists in view.",
+            text=cfg.get("ready_hint", "Position yourself in camera view."),
             font=("Arial", 12),
             text_color=GRAY,
             wraplength=280,
             justify="center"
         )
-
         self.pose_feedback_label.pack(
             pady=(0, 14)
         )
-
 
         self.track_toggle_btn = ctk.CTkButton(
             panel,
@@ -4858,7 +3698,6 @@ class RaiderTrainerApp(ctk.CTk):
             font=("Arial", 14, "bold")
         )
         self.track_toggle_btn.pack(pady=(0, 14))
-
 
         stats_box = ctk.CTkFrame(
             panel,
@@ -4886,8 +3725,6 @@ class RaiderTrainerApp(ctk.CTk):
         )
         self.set_stats_label.pack(pady=(0, 10))
 
-
-        # Workout Flow Controls (Skip Set / End Workout)
         self.end_confirm_pending = False
 
         workout_actions_row = ctk.CTkFrame(
@@ -4932,12 +3769,9 @@ class RaiderTrainerApp(ctk.CTk):
         )
         self.end_workout_btn.pack(side="right", padx=(6, 0))
 
-
         self.update_workout_labels()
 
-
     def update_workout_labels(self):
-
         self.set_label.configure(
             text=(
                 f"SET "
@@ -4966,6 +3800,7 @@ class RaiderTrainerApp(ctk.CTk):
                     f"Wrong: {self.workout['set_wrong']}"
                 )
             )
+
     def skip_current_set(self):
         self.stop_pose_tracking(update_ui=False)
         self.workout["sets_skipped"] = (
@@ -5063,7 +3898,6 @@ class RaiderTrainerApp(ctk.CTk):
         current_rep = int(self.workout["current_rep"])
         current_set = int(self.workout.get("current_set", 1))
 
-        # SET FINISHED
         if current_rep >= target_reps:
             self.stop_pose_tracking(update_ui=False)
             self.play_audio_cue("complete")
@@ -5091,7 +3925,6 @@ class RaiderTrainerApp(ctk.CTk):
         self,
         previous=(0, 0, 0)
     ):
-
         self.clear_screen()
 
         self.top_bar(
@@ -5101,7 +3934,6 @@ class RaiderTrainerApp(ctk.CTk):
 
         token = self.screen_token
 
-        # Previous set stats
         correct, intermediate, wrong = previous
         set_total = correct + intermediate + wrong
         set_score = (
@@ -5110,7 +3942,6 @@ class RaiderTrainerApp(ctk.CTk):
             else 0
         )
 
-        # Cumulative workout stats so far
         workout_correct = self.workout.get("correct", 0)
         workout_intermediate = self.workout.get("intermediate", 0)
         workout_wrong = self.workout.get("wrong", 0)
@@ -5176,9 +4007,7 @@ class RaiderTrainerApp(ctk.CTk):
             font=("Arial", 60, "bold"),
             text_color=WHITE
         )
-        timer_label.pack(
-            pady=(2, 0)
-        )
+        timer_label.pack(pady=(2, 0))
 
         subtitle_label = ctk.CTkLabel(
             rest_card,
@@ -5186,9 +4015,7 @@ class RaiderTrainerApp(ctk.CTk):
             font=("Arial", 13),
             text_color=GRAY
         )
-        subtitle_label.pack(
-            pady=(0, 10)
-        )
+        subtitle_label.pack(pady=(0, 10))
 
         progress_bar = ctk.CTkProgressBar(
             rest_card,
@@ -5199,27 +4026,20 @@ class RaiderTrainerApp(ctk.CTk):
             progress_color=GREEN
         )
         progress_bar.set(1.0)
-        progress_bar.pack(
-            pady=(0, 18)
-        )
+        progress_bar.pack(pady=(0, 18))
 
-        # Previous Set Color-Coded Breakdown
         ctk.CTkLabel(
             rest_card,
             text=f"PREVIOUS SET SUMMARY  •  SET FORM SCORE: {set_score}%",
             font=("Arial", 11, "bold"),
             text_color=GRAY
-        ).pack(
-            pady=(0, 6)
-        )
+        ).pack(pady=(0, 6))
 
         stats_row = ctk.CTkFrame(
             rest_card,
             fg_color="transparent"
         )
-        stats_row.pack(
-            pady=(0, 14)
-        )
+        stats_row.pack(pady=(0, 14))
 
         stat_items = [
             ("CORRECT", correct, SUCCESS, "#183A2D"),
@@ -5254,7 +4074,6 @@ class RaiderTrainerApp(ctk.CTk):
                 text_color=WHITE
             ).pack(pady=(0, 7))
 
-        # Total Workout Progress Banner
         workout_banner = ctk.CTkFrame(
             rest_card,
             width=468,
@@ -5264,9 +4083,7 @@ class RaiderTrainerApp(ctk.CTk):
             border_width=1,
             border_color=BORDER
         )
-        workout_banner.pack(
-            pady=(0, 18)
-        )
+        workout_banner.pack(pady=(0, 18))
         workout_banner.pack_propagate(False)
 
         ctk.CTkLabel(
@@ -5291,7 +4108,6 @@ class RaiderTrainerApp(ctk.CTk):
             text_color=GRAY
         ).pack(pady=(0, 8))
 
-        # Action Controls (-15s, Skip Rest, +15s)
         controls_row = ctk.CTkFrame(
             rest_card,
             fg_color="transparent"
@@ -5390,7 +4206,6 @@ class RaiderTrainerApp(ctk.CTk):
 
         tick()
 
-
     # =====================================================
     # WORKOUT FINISHED
     # =====================================================
@@ -5451,7 +4266,6 @@ class RaiderTrainerApp(ctk.CTk):
             self.show_dashboard
         )
 
-        # Filter & Metric Controls Bar
         controls = ctk.CTkFrame(
             self,
             fg_color="transparent"
@@ -5471,12 +4285,7 @@ class RaiderTrainerApp(ctk.CTk):
 
         self.trends_exercise_menu = ctk.CTkOptionMenu(
             controls,
-            values=[
-                "All Exercises",
-                "Bicep Curl",
-                "Shoulder Press",
-                "Lateral Raise"
-            ],
+            values=["All Exercises"] + EXERCISE_NAMES,
             command=lambda _: self.render_progress_chart(),
             width=165,
             height=38,
@@ -5519,7 +4328,6 @@ class RaiderTrainerApp(ctk.CTk):
         self.trends_metric_selector.set("Form Score (%)")
         self.trends_metric_selector.pack(side="left")
 
-        # Summary KPI Strip for Selected Exercise
         self.trends_summary_row = ctk.CTkFrame(
             self,
             fg_color="transparent"
@@ -5530,7 +4338,6 @@ class RaiderTrainerApp(ctk.CTk):
             pady=(0, 12)
         )
 
-        # Chart Card
         chart_card = self.card(self)
         chart_card.pack(
             fill="both",
@@ -5611,7 +4418,6 @@ class RaiderTrainerApp(ctk.CTk):
             )
         ]
 
-        # Build normalized session series (chronological order, up to last 20 sessions)
         series = []
         for idx, w in enumerate(records[-20:], start=1):
             c = int(w.get("correct", 0))
@@ -5647,7 +4453,6 @@ class RaiderTrainerApp(ctk.CTk):
                 "volume_lb": vol_lb
             })
 
-        # Update top KPI summary cards
         for child in self.trends_summary_row.winfo_children():
             child.destroy()
 
@@ -5724,7 +4529,6 @@ class RaiderTrainerApp(ctk.CTk):
                 text_color=GRAY
             ).pack(anchor="w", padx=18, pady=(1, 10))
 
-        # Render Chart on CTkCanvas
         canvas = self.trends_canvas
         canvas.delete("all")
         self.update_idletasks()
@@ -5756,7 +4560,6 @@ class RaiderTrainerApp(ctk.CTk):
         plot_w = max(100, w_px - pad_left - pad_right)
         plot_h = max(100, h_px - pad_top - pad_bottom)
 
-        # Determine Y-axis scale and title
         if metric_mode == "Form Score (%)":
             self.trends_chart_title.configure(
                 text=f"FORM SCORE TREND (%)  •  {exercise_filter.upper()}"
@@ -5783,7 +4586,6 @@ class RaiderTrainerApp(ctk.CTk):
             y_ticks = [round(step * k) for k in range(5)]
             y_suffix = ""
 
-        # Draw Horizontal Gridlines & Y-Axis Labels
         for tick_val in y_ticks:
             ratio = tick_val / y_max if y_max > 0 else 0
             y_pos = pad_top + plot_h - (ratio * plot_h)
@@ -5805,7 +4607,6 @@ class RaiderTrainerApp(ctk.CTk):
                 anchor="e"
             )
 
-        # Draw Axes
         canvas.create_line(
             pad_left,
             pad_top,
@@ -5848,12 +4649,10 @@ class RaiderTrainerApp(ctk.CTk):
                 )
             )
 
-        # Mode A: Stacked Bar Chart for Rep Breakdown
         if metric_mode == "Rep Breakdown":
             slot_w = plot_w / max(1, n)
             bar_w = max(14, min(46, slot_w * 0.56))
 
-            # Legend at top right of plot
             legend_items = [
                 ("Correct", SUCCESS),
                 ("Intermediate", ORANGE),
@@ -5907,7 +4706,6 @@ class RaiderTrainerApp(ctk.CTk):
                     )
                     y_cursor -= seg_h
 
-                # Invisible full-column hit target so hovering anywhere on the bar triggers tooltip
                 canvas.create_rectangle(
                     x1,
                     pad_top,
@@ -5934,7 +4732,6 @@ class RaiderTrainerApp(ctk.CTk):
                 )
                 bind_hover(tag, hover_txt)
 
-        # Mode B: Line + Area Trend Chart for Form Score or Session Volume
         else:
             coords = []
             for idx, s in enumerate(series):
@@ -5947,7 +4744,6 @@ class RaiderTrainerApp(ctk.CTk):
                 y_pos = pad_top + plot_h - ((val / y_max) * plot_h)
                 coords.append((x_pos, y_pos, s, val))
 
-            # Shaded area under curve
             if len(coords) >= 2:
                 poly_pts = [pad_left, pad_top + plot_h]
                 for x_p, y_p, _, _ in coords:
@@ -5969,7 +4765,6 @@ class RaiderTrainerApp(ctk.CTk):
                     smooth=False
                 )
 
-            # Data point markers + X-axis date labels + Hover targets
             label_step = max(1, n // 8)
             for idx, (x_p, y_p, s, val) in enumerate(coords):
                 tag = f"pt_{idx}"
@@ -5984,7 +4779,6 @@ class RaiderTrainerApp(ctk.CTk):
                     width=2,
                     tags=(tag,)
                 )
-                # Larger transparent hit circle for easy hovering
                 canvas.create_oval(
                     x_p - 14,
                     y_p - 14,
@@ -6233,13 +5027,12 @@ class RaiderTrainerApp(ctk.CTk):
                 text="Deleted routine preset.",
                 text_color=RED
             )
-    
+
     # =====================================================
     # HISTORY
     # =====================================================
 
     def show_history(self):
-
         self.clear_screen()
 
         self.top_bar(
@@ -6247,7 +5040,6 @@ class RaiderTrainerApp(ctk.CTk):
             self.show_dashboard
         )
 
-        # Filter, Sort & CSV Export Toolbar
         toolbar = ctk.CTkFrame(
             self,
             fg_color="transparent"
@@ -6267,12 +5059,7 @@ class RaiderTrainerApp(ctk.CTk):
 
         self.history_exercise_menu = ctk.CTkOptionMenu(
             toolbar,
-            values=[
-                "All Exercises",
-                "Bicep Curl",
-                "Shoulder Press",
-                "Lateral Raise"
-            ],
+            values=["All Exercises"] + EXERCISE_NAMES,
             command=lambda _: self.render_history_list(),
             width=155,
             height=36,
@@ -6749,13 +5536,11 @@ class RaiderTrainerApp(ctk.CTk):
         self.workout = self.normalize_workout_record(workout_record)
         self.show_workout_completed(back_command=self.show_history)
 
-
     # =====================================================
     # ADMIN DASHBOARD
     # =====================================================
 
     def show_admin(self):
-
         self.clear_screen()
 
         self.delete_confirm_target = None
@@ -6861,7 +5646,6 @@ class RaiderTrainerApp(ctk.CTk):
             font=("Arial", 12, "bold")
         ).pack(side="right", padx=(0, 8))
 
-        # Summary KPI Strip
         total_accounts = len(self.users)
         admin_count = sum(
             1 for u in self.users.values() if u.get("role") == "admin"
@@ -6911,7 +5695,6 @@ class RaiderTrainerApp(ctk.CTk):
                 text_color=k_color
             ).pack(anchor="w", padx=16, pady=(0, 10))
 
-        # Search & Filter Controls
         filter_bar = ctk.CTkFrame(
             self,
             fg_color="transparent"
@@ -6996,7 +5779,6 @@ class RaiderTrainerApp(ctk.CTk):
         self._saved_admin_search = query
         self._saved_admin_filter = active_filter
 
-        # Count workouts per user
         workout_counts = {}
         for item in self.history:
             uname = item.get("username")
@@ -7508,17 +6290,13 @@ class RaiderTrainerApp(ctk.CTk):
                     text_color=WHITE
                 ).pack(anchor="w", padx=16, pady=(0, 10))
 
-
     # =====================================================
     # LOG OUT
     # =====================================================
 
     def logout(self):
-
         self.current_user = None
-
         self.workout = {}
-
         self.show_login()
 
 
@@ -7527,6 +6305,5 @@ class RaiderTrainerApp(ctk.CTk):
 # =========================================================
 
 if __name__ == "__main__":
-
     app = RaiderTrainerApp()
     app.mainloop()
