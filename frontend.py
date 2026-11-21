@@ -24,6 +24,7 @@ from core.exercises import (
 )
 from core.audio_engine import play_cue
 from core.storage import DataStore
+from core.mannequin_3d import render_mannequin_3d
 
 
 # =========================================================
@@ -4151,77 +4152,688 @@ class RaiderTrainerApp(ctk.CTk):
     # CORRECT FORM PAGE
     # =====================================================
 
+    # =====================================================
+    # INTERACTIVE ANIMATED FORM GUIDE
+    # =====================================================
+
+    # =====================================================
+    # 3D ANTHROPOMETRIC FORM GUIDE (360° ORBIT & BODY PROFILE)
+    # =====================================================
+
+    def get_user_body_profile(self):
+        user_rec = self.users.get(self.current_user, {})
+        normalized = self.normalize_user_record(user_rec)
+        return dict(normalized["body_profile"])
+
     def show_correct_form(self):
         self.clear_screen()
 
         self.top_bar(
-            "Exercise Guide",
+            "3D Biomechanical Form Guide",
             self.show_dashboard
         )
 
-        form_card = self.card(self)
-        form_card.configure(
-            width=800,
-            height=620
-        )
-        form_card.pack(expand=True)
-        form_card.pack_propagate(False)
-
-        exercise = self.workout["exercise"]
+        token = self.screen_token
+        exercise = self.workout.get("exercise", EXERCISE_NAMES[0])
         cfg = EXERCISES.get(exercise, {})
         title = cfg.get("upper", exercise.upper())
-        instructions = cfg.get(
-            "instructions",
-            "Review your exercise technique before starting your workout."
+        guide_data = cfg.get("guide", {})
+
+        body_profile = self.get_user_body_profile()
+
+        # Default best viewing yaw per exercise (can be rotated 360° anytime)
+        default_yaw = (
+            -45.0 if exercise in ("Bicep Curl", "Hammer Curl", "Front Raise", "Squat")
+            else 0.0
+        )
+
+        main = ctk.CTkFrame(
+            self,
+            fg_color="transparent"
+        )
+        main.pack(
+            fill="both",
+            expand=True,
+            padx=36,
+            pady=(6, 22)
+        )
+
+        # LEFT PANEL: 3D ARTICULATED HUMAN MANNEQUIN + 360° CAMERA CONTROLS
+        left_card = self.card(main)
+        left_card.pack(
+            side="left",
+            fill="both",
+            expand=True,
+            padx=(0, 10)
+        )
+
+        anim_header = ctk.CTkFrame(
+            left_card,
+            fg_color="transparent"
+        )
+        anim_header.pack(
+            fill="x",
+            padx=20,
+            pady=(14, 6)
         )
 
         ctk.CTkLabel(
-            form_card,
+            anim_header,
+            text="3D ANATOMICAL MODEL",
+            font=("Arial", 14, "bold"),
+            text_color=MINT
+        ).pack(side="left")
+
+        phase_badge = ctk.CTkLabel(
+            anim_header,
+            text="  CONTROLLED TEMPO  ",
+            height=26,
+            corner_radius=8,
+            fg_color="#183A2D",
+            text_color=SUCCESS,
+            font=("Arial", 11, "bold")
+        )
+        phase_badge.pack(side="right")
+
+        anim_canvas = ctk.CTkCanvas(
+            left_card,
+            bg="#080C0A",
+            highlightthickness=1,
+            highlightbackground=BORDER
+        )
+        anim_canvas.pack(
+            fill="both",
+            expand=True,
+            padx=20,
+            pady=(2, 8)
+        )
+
+        anim_state = {
+            "playing": True,
+            "slow_mo": False,
+            "phase_t": 0.0,
+            "last_tick": time.time(),
+            "yaw": default_yaw,
+            "pitch": 12.0,
+            "drag_x": None,
+            "drag_y": None,
+        }
+
+        # MULTI-ANGLE PRESET BAR (Left Side, Left Diag, Front, Right Diag, Right Side)
+        angle_bar = ctk.CTkFrame(
+            left_card,
+            fg_color="transparent"
+        )
+        angle_bar.pack(
+            fill="x",
+            padx=20,
+            pady=(2, 6)
+        )
+
+        angle_presets = [
+            ("Left Side", -90.0),
+            ("Left Diag", -45.0),
+            ("Front", 0.0),
+            ("Right Diag", 45.0),
+            ("Right Side", 90.0),
+        ]
+
+        angle_buttons = {}
+
+        def set_camera_angle(yaw_val, pitch_val=None):
+            wrapped = ((yaw_val + 180.0) % 360.0) - 180.0
+            anim_state["yaw"] = wrapped
+            if pitch_val is not None:
+                anim_state["pitch"] = max(-25.0, min(45.0, pitch_val))
+            yaw_slider.set(wrapped)
+            yaw_val_lbl.configure(text=f"{int(round(wrapped))}°")
+            for lbl, deg in angle_presets:
+                is_sel = abs(wrapped - deg) < 6.0
+                angle_buttons[lbl].configure(
+                    fg_color=GREEN if is_sel else CARD_LIGHT,
+                    text_color=WHITE if is_sel else GRAY
+                )
+
+        for lbl, deg in angle_presets:
+            btn = ctk.CTkButton(
+                angle_bar,
+                text=lbl,
+                command=lambda d=deg: set_camera_angle(d),
+                height=30,
+                corner_radius=8,
+                fg_color=GREEN if abs(default_yaw - deg) < 1 else CARD_LIGHT,
+                hover_color=GREEN_HOVER,
+                border_width=1,
+                border_color=BORDER,
+                text_color=WHITE if abs(default_yaw - deg) < 1 else GRAY,
+                font=("Arial", 11, "bold")
+            )
+            btn.pack(side="left", fill="x", expand=True, padx=2)
+            angle_buttons[lbl] = btn
+
+        # 360° CONTINUOUS ORBIT SLIDER + TEMPO CONTROLS
+        orbit_bar = ctk.CTkFrame(
+            left_card,
+            fg_color="transparent"
+        )
+        orbit_bar.pack(
+            fill="x",
+            padx=20,
+            pady=(2, 6)
+        )
+
+        ctk.CTkLabel(
+            orbit_bar,
+            text="360° Orbit:",
+            font=("Arial", 11, "bold"),
+            text_color=GRAY
+        ).pack(side="left", padx=(0, 6))
+
+        yaw_slider = ctk.CTkSlider(
+            orbit_bar,
+            from_=-180,
+            to=180,
+            number_of_steps=360,
+            command=lambda val: set_camera_angle(float(val)),
+            fg_color=CARD_LIGHT,
+            progress_color=GREEN,
+            button_color=MINT,
+            button_hover_color=WHITE
+        )
+        yaw_slider.set(default_yaw)
+        yaw_slider.pack(side="left", fill="x", expand=True, padx=(0, 8))
+
+        yaw_val_lbl = ctk.CTkLabel(
+            orbit_bar,
+            text=f"{int(default_yaw)}°",
+            width=42,
+            font=("Arial", 11, "bold"),
+            text_color=MINT
+        )
+        yaw_val_lbl.pack(side="left")
+
+        # Mouse drag-to-orbit directly on the 3D canvas
+        def on_canvas_press(event):
+            anim_state["drag_x"] = event.x
+            anim_state["drag_y"] = event.y
+
+        def on_canvas_drag(event):
+            if anim_state["drag_x"] is None:
+                return
+            dx = event.x - anim_state["drag_x"]
+            dy = event.y - anim_state["drag_y"]
+            anim_state["drag_x"] = event.x
+            anim_state["drag_y"] = event.y
+            set_camera_angle(
+                anim_state["yaw"] + dx * 0.65,
+                anim_state["pitch"] + dy * 0.35
+            )
+
+        def on_canvas_release(_event):
+            anim_state["drag_x"] = None
+            anim_state["drag_y"] = None
+
+        anim_canvas.bind("<ButtonPress-1>", on_canvas_press)
+        anim_canvas.bind("<B1-Motion>", on_canvas_drag)
+        anim_canvas.bind("<ButtonRelease-1>", on_canvas_release)
+
+        controls_bar = ctk.CTkFrame(
+            left_card,
+            fg_color="transparent"
+        )
+        controls_bar.pack(
+            fill="x",
+            padx=20,
+            pady=(2, 14)
+        )
+
+        def toggle_anim_play():
+            anim_state["playing"] = not anim_state["playing"]
+            anim_state["last_tick"] = time.time()
+            play_btn.configure(
+                text="PAUSE" if anim_state["playing"] else "PLAY",
+                fg_color=CARD_LIGHT if anim_state["playing"] else GREEN,
+                text_color=MINT if anim_state["playing"] else WHITE
+            )
+
+        def toggle_anim_speed():
+            anim_state["slow_mo"] = not anim_state["slow_mo"]
+            speed_btn.configure(
+                text="TEMPO: 0.5x ULTRA-SLOW" if anim_state["slow_mo"] else "TEMPO: 1.0x SAFE (4.5s/rep)",
+                fg_color="#183A2D" if anim_state["slow_mo"] else CARD_LIGHT,
+                text_color=SUCCESS if anim_state["slow_mo"] else GRAY
+            )
+
+        play_btn = ctk.CTkButton(
+            controls_bar,
+            text="PAUSE",
+            command=toggle_anim_play,
+            width=105,
+            height=34,
+            corner_radius=10,
+            fg_color=CARD_LIGHT,
+            hover_color="#29342F",
+            border_width=1,
+            border_color=BORDER,
+            text_color=MINT,
+            font=("Arial", 11, "bold")
+        )
+        play_btn.pack(side="left", padx=(0, 8))
+
+        speed_btn = ctk.CTkButton(
+            controls_bar,
+            text="TEMPO: 1.0x SAFE (4.5s/rep)",
+            command=toggle_anim_speed,
+            width=215,
+            height=34,
+            corner_radius=10,
+            fg_color=CARD_LIGHT,
+            hover_color="#29342F",
+            border_width=1,
+            border_color=BORDER,
+            text_color=GRAY,
+            font=("Arial", 11, "bold")
+        )
+        speed_btn.pack(side="left")
+
+        # RIGHT PANEL: TECHNIQUE TABS + BODY PROFILE CUSTOMIZER
+        right_card = self.card(main)
+        right_card.configure(width=530)
+        right_card.pack(
+            side="right",
+            fill="both",
+            padx=(10, 0)
+        )
+        right_card.pack_propagate(False)
+
+        ctk.CTkLabel(
+            right_card,
             text=title,
-            font=("Arial", 28, "bold"),
+            font=("Arial", 24, "bold"),
             text_color=WHITE
         ).pack(
-            pady=(25, 8)
+            anchor="w",
+            padx=24,
+            pady=(18, 2)
         )
 
         ctk.CTkLabel(
-            form_card,
-            text="Exercise Technique Guide",
-            font=("Arial", 15),
-            text_color=GRAY,
+            right_card,
+            text=(
+                f"Target: {self.workout.get('sets', 3)} sets × "
+                f"{self.workout.get('reps', 10)} reps @ "
+                f"{self.workout.get('weight', '0 lb')}"
+            ),
+            font=("Arial", 13, "bold"),
+            text_color=MINT
         ).pack(
+            anchor="w",
+            padx=24,
+            pady=(0, 10)
+        )
+
+        tab_selector = ctk.CTkSegmentedButton(
+            right_card,
+            values=["Setup", "Execution", "Angles", "Mistakes", "Body Model"],
+            height=36,
+            fg_color=CARD_LIGHT,
+            selected_color=GREEN,
+            selected_hover_color=GREEN_HOVER,
+            unselected_color=CARD_LIGHT,
+            unselected_hover_color="#29342F",
+            text_color=WHITE,
+            font=("Arial", 11, "bold")
+        )
+        tab_selector.set("Setup")
+        tab_selector.pack(
+            fill="x",
+            padx=24,
+            pady=(0, 10)
+        )
+
+        tab_body = ctk.CTkScrollableFrame(
+            right_card,
+            fg_color=CARD_LIGHT,
+            corner_radius=12
+        )
+        tab_body.pack(
+            fill="both",
+            expand=True,
+            padx=24,
             pady=(0, 12)
         )
 
-        ctk.CTkLabel(
-            form_card,
-            text=instructions,
-            font=("Arial", 15),
-            text_color=GRAY,
-            justify="left",
-            wraplength=680
-        ).pack(pady=8)
+        def render_guide_tab(selected_tab):
+            for child in tab_body.winfo_children():
+                child.destroy()
+
+            if selected_tab == "Body Model":
+                ctk.CTkLabel(
+                    tab_body,
+                    text="ATHLETE BODY PROPORTIONS & 3D SCALING",
+                    font=("Arial", 12, "bold"),
+                    text_color=MINT
+                ).pack(anchor="w", padx=16, pady=(14, 4))
+
+                ctk.CTkLabel(
+                    tab_body,
+                    text=(
+                        "Customize your gender, height, and weight to scale the 3D human model's "
+                        "limb lengths, shoulder/hip ratios, and muscle mass."
+                    ),
+                    font=("Arial", 12),
+                    text_color=GRAY,
+                    wraplength=425,
+                    justify="left"
+                ).pack(anchor="w", padx=16, pady=(0, 12))
+
+                # Gender Selector
+                g_box = ctk.CTkFrame(tab_body, fg_color=CARD, corner_radius=10, border_width=1, border_color=BORDER)
+                g_box.pack(fill="x", padx=14, pady=5)
+                ctk.CTkLabel(g_box, text="Body Frame / Gender", font=("Arial", 11, "bold"), text_color=GRAY).pack(
+                    anchor="w", padx=14, pady=(10, 4)
+                )
+                gender_seg = ctk.CTkSegmentedButton(
+                    g_box,
+                    values=["Male", "Female", "Neutral"],
+                    height=34,
+                    fg_color=CARD_LIGHT,
+                    selected_color=GREEN,
+                    selected_hover_color=GREEN_HOVER,
+                    unselected_color=CARD_LIGHT,
+                    text_color=WHITE
+                )
+                gender_seg.set(body_profile.get("gender", "Male"))
+                gender_seg.pack(fill="x", padx=14, pady=(0, 12))
+
+                # Height Input (ft/in or cm)
+                h_box = ctk.CTkFrame(tab_body, fg_color=CARD, corner_radius=10, border_width=1, border_color=BORDER)
+                h_box.pack(fill="x", padx=14, pady=5)
+                ctk.CTkLabel(h_box, text="Height (e.g., 5 ft 9 in  or  175 cm)", font=("Arial", 11, "bold"), text_color=GRAY).pack(
+                    anchor="w", padx=14, pady=(10, 4)
+                )
+                h_row = ctk.CTkFrame(h_box, fg_color="transparent")
+                h_row.pack(fill="x", padx=14, pady=(0, 12))
+
+                total_in = round(body_profile.get("height_cm", 175.0) / 2.54)
+                init_ft, init_in = divmod(total_in, 12)
+
+                ft_entry = ctk.CTkEntry(h_row, width=70, height=34, fg_color=CARD_LIGHT, border_color=BORDER, text_color=WHITE)
+                ft_entry.insert(0, str(init_ft))
+                ft_entry.pack(side="left")
+                ctk.CTkLabel(h_row, text="ft", font=("Arial", 12), text_color=GRAY).pack(side="left", padx=(4, 10))
+
+                in_entry = ctk.CTkEntry(h_row, width=70, height=34, fg_color=CARD_LIGHT, border_color=BORDER, text_color=WHITE)
+                in_entry.insert(0, str(init_in))
+                in_entry.pack(side="left")
+                ctk.CTkLabel(h_row, text="in   OR", font=("Arial", 12), text_color=GRAY).pack(side="left", padx=(4, 10))
+
+                cm_entry = ctk.CTkEntry(h_row, width=85, height=34, fg_color=CARD_LIGHT, border_color=BORDER, text_color=WHITE)
+                cm_entry.insert(0, str(int(round(body_profile.get("height_cm", 175.0)))))
+                cm_entry.pack(side="left")
+                ctk.CTkLabel(h_row, text="cm", font=("Arial", 12), text_color=GRAY).pack(side="left", padx=(4, 0))
+
+                # Weight Input (lb or kg)
+                w_box = ctk.CTkFrame(tab_body, fg_color=CARD, corner_radius=10, border_width=1, border_color=BORDER)
+                w_box.pack(fill="x", padx=14, pady=5)
+                ctk.CTkLabel(w_box, text="Body Weight", font=("Arial", 11, "bold"), text_color=GRAY).pack(
+                    anchor="w", padx=14, pady=(10, 4)
+                )
+                w_row = ctk.CTkFrame(w_box, fg_color="transparent")
+                w_row.pack(fill="x", padx=14, pady=(0, 12))
+
+                unit_sys = body_profile.get("unit_system", "imperial")
+                disp_wt = (
+                    round(body_profile.get("weight_kg", 75.0) * 2.20462)
+                    if unit_sys == "imperial"
+                    else round(body_profile.get("weight_kg", 75.0), 1)
+                )
+                wt_entry = ctk.CTkEntry(w_row, width=120, height=34, fg_color=CARD_LIGHT, border_color=BORDER, text_color=WHITE)
+                wt_entry.insert(0, str(int(disp_wt) if float(disp_wt).is_integer() else disp_wt))
+                wt_entry.pack(side="left")
+
+                wt_unit_seg = ctk.CTkSegmentedButton(
+                    w_row,
+                    values=["lb", "kg"],
+                    width=90,
+                    height=34,
+                    fg_color=CARD_LIGHT,
+                    selected_color=GREEN,
+                    selected_hover_color=GREEN_HOVER,
+                    unselected_color=CARD_LIGHT,
+                    text_color=WHITE
+                )
+                wt_unit_seg.set("lb" if unit_sys == "imperial" else "kg")
+                wt_unit_seg.pack(side="left", padx=(10, 0))
+
+                profile_msg = ctk.CTkLabel(tab_body, text="", font=("Arial", 12, "bold"), text_color=SUCCESS)
+                profile_msg.pack(pady=(4, 4))
+
+                def apply_body_profile():
+                    try:
+                        old_cm = round(body_profile.get("height_cm", 175.0))
+                        new_cm_raw = float(cm_entry.get().strip())
+                        ft_val = float(ft_entry.get().strip())
+                        in_val = float(in_entry.get().strip())
+
+                        # If user edited cm directly, convert cm -> ft/in; otherwise convert ft/in -> cm
+                        if abs(new_cm_raw - old_cm) >= 1.0:
+                            height_cm = max(135.0, min(220.0, new_cm_raw))
+                            tot_in = round(height_cm / 2.54)
+                            f_new, i_new = divmod(tot_in, 12)
+                            ft_entry.delete(0, "end")
+                            ft_entry.insert(0, str(f_new))
+                            in_entry.delete(0, "end")
+                            in_entry.insert(0, str(i_new))
+                        else:
+                            height_cm = max(135.0, min(220.0, (ft_val * 12.0 + in_val) * 2.54))
+                            cm_entry.delete(0, "end")
+                            cm_entry.insert(0, str(int(round(height_cm))))
+
+                        w_raw = float(wt_entry.get().strip())
+                        w_u = wt_unit_seg.get()
+                        weight_kg = w_raw / 2.20462 if w_u == "lb" else w_raw
+                        weight_kg = max(40.0, min(200.0, weight_kg))
+
+                        body_profile["gender"] = gender_seg.get()
+                        body_profile["height_cm"] = round(height_cm, 1)
+                        body_profile["weight_kg"] = round(weight_kg, 1)
+                        body_profile["unit_system"] = "imperial" if w_u == "lb" else "metric"
+
+                        if self.current_user and self.current_user in self.users:
+                            self.users[self.current_user]["body_profile"] = dict(body_profile)
+                            self.save_users()
+
+                        profile_msg.configure(
+                            text="3D mannequin updated & saved to your profile!",
+                            text_color=SUCCESS
+                        )
+                    except ValueError:
+                        profile_msg.configure(
+                            text="Enter valid numeric values for height and weight.",
+                            text_color=RED
+                        )
+
+                ctk.CTkButton(
+                    tab_body,
+                    text="APPLY & SAVE BODY PROFILE",
+                    command=apply_body_profile,
+                    height=38,
+                    corner_radius=10,
+                    fg_color=GREEN,
+                    hover_color=GREEN_HOVER,
+                    text_color=WHITE,
+                    font=("Arial", 12, "bold")
+                ).pack(fill="x", padx=14, pady=(4, 14))
+                return
+
+            if selected_tab == "Setup":
+                items = guide_data.get("setup", [])
+                heading = "STARTING POSTURE & GRIP CHECKLIST"
+                accent = MINT
+            elif selected_tab == "Execution":
+                items = guide_data.get("execution", [])
+                heading = "SAFE TEMPO & BREATHING CUES"
+                accent = SUCCESS
+            elif selected_tab == "Mistakes":
+                items = guide_data.get("mistakes", [])
+                heading = "COMMON FORM MISTAKES TO AVOID"
+                accent = RED
+            else:
+                heading = "AI POSE TRACKER TARGET ANGLE ZONES"
+                accent = ORANGE
+                is_flex = cfg.get("angle_direction") == "flexion"
+                corr = cfg.get("correct_threshold", 60)
+                inter = cfg.get("intermediate_threshold", 85)
+                trig = cfg.get("start_trigger_angle", 150)
+                reset = cfg.get("reset_angle", 160)
+                joints_lbl = cfg.get("calibration_joint_label", "tracked joints")
+
+                zone_rows = [
+                    ("Tracked Keypoints", joints_lbl.capitalize(), WHITE),
+                    (
+                        "Correct Zone (100%)",
+                        f"≤ {corr}° peak angle" if is_flex else f"≥ {corr}° peak angle",
+                        SUCCESS
+                    ),
+                    (
+                        "Intermediate Zone (50%)",
+                        f"{corr + 1}° – {inter}°" if is_flex else f"{inter}° – {corr - 1}°",
+                        ORANGE
+                    ),
+                    (
+                        "Rep Trigger / Reset",
+                        f"Starts at {'<' if is_flex else '>'}{trig}°, resets at {'>' if is_flex else '<'}{reset}°",
+                        MINT
+                    ),
+                ]
+
+                ctk.CTkLabel(
+                    tab_body,
+                    text=heading,
+                    font=("Arial", 12, "bold"),
+                    text_color=accent
+                ).pack(anchor="w", padx=16, pady=(14, 10))
+
+                for z_label, z_val, z_col in zone_rows:
+                    z_card = ctk.CTkFrame(
+                        tab_body,
+                        fg_color=CARD,
+                        corner_radius=10,
+                        border_width=1,
+                        border_color=BORDER
+                    )
+                    z_card.pack(fill="x", padx=14, pady=5)
+                    ctk.CTkLabel(
+                        z_card,
+                        text=z_label,
+                        font=("Arial", 11, "bold"),
+                        text_color=GRAY
+                    ).pack(anchor="w", padx=14, pady=(8, 1))
+                    ctk.CTkLabel(
+                        z_card,
+                        text=z_val,
+                        font=("Arial", 14, "bold"),
+                        text_color=z_col
+                    ).pack(anchor="w", padx=14, pady=(0, 8))
+                return
+
+            ctk.CTkLabel(
+                tab_body,
+                text=heading,
+                font=("Arial", 12, "bold"),
+                text_color=accent
+            ).pack(anchor="w", padx=16, pady=(14, 10))
+
+            for idx, step_text in enumerate(items, start=1):
+                step_box = ctk.CTkFrame(
+                    tab_body,
+                    fg_color=CARD,
+                    corner_radius=10,
+                    border_width=1,
+                    border_color=BORDER
+                )
+                step_box.pack(fill="x", padx=14, pady=5)
+
+                prefix = "✕" if selected_tab == "Mistakes" else f"{idx}."
+                ctk.CTkLabel(
+                    step_box,
+                    text=f"{prefix}  {step_text}",
+                    font=("Arial", 13),
+                    text_color=WHITE,
+                    wraplength=415,
+                    justify="left"
+                ).pack(anchor="w", padx=14, pady=10)
+
+        tab_selector.configure(command=render_guide_tab)
+        render_guide_tab("Setup")
 
         ctk.CTkLabel(
-            form_card,
-            text=(
-                "This guide provides general exercise "
-                "information. Camera tracking cannot "
-                "guarantee safe form."
-            ),
+            right_card,
+            text="Tip: Click 'Body Model' above to customize height, weight & gender, or drag the 3D model 360°.",
             font=("Arial", 11),
             text_color=GRAY,
-            wraplength=680
-        ).pack(pady=(8, 4))
+            wraplength=475,
+            justify="left"
+        ).pack(anchor="w", padx=24, pady=(0, 8))
 
         self.button(
-            form_card,
+            right_card,
             "START WORKOUT",
             self.show_active_workout,
-            width=260
+            width=482
         ).pack(
-            pady=18
+            padx=24,
+            pady=(0, 18)
         )
+
+        # 3D BIOMECHANICAL RENDER LOOP (Safe ~4.5s controlled rep cycle)
+        def draw_3d_loop():
+            if token != self.screen_token or not anim_canvas.winfo_exists():
+                return
+
+            now = time.time()
+            dt = min(0.08, now - anim_state["last_tick"])
+            anim_state["last_tick"] = now
+
+            if anim_state["playing"]:
+                # 0.22 cycles/sec = ~4.55 seconds per full rep (safe controlled tempo)
+                cycles_per_sec = 0.11 if anim_state["slow_mo"] else 0.22
+                anim_state["phase_t"] = (anim_state["phase_t"] + dt * cycles_per_sec) % 1.0
+
+            # Asymmetric tempo curve: 42% lifting, 16% isometric pause at top, 42% lowering
+            t = anim_state["phase_t"]
+            if t < 0.42:
+                u = t / 0.42
+                rep_alpha = 0.5 - 0.5 * math.cos(u * math.pi)
+                phase_txt = "LIFTING / CONCENTRIC (2.0s)"
+                phase_col = MINT
+            elif t < 0.58:
+                rep_alpha = 1.0
+                phase_txt = "PEAK HOLD (0.7s)"
+                phase_col = SUCCESS
+            else:
+                u = (t - 0.58) / 0.42
+                rep_alpha = 0.5 + 0.5 * math.cos(u * math.pi)
+                phase_txt = "LOWERING / ECCENTRIC (2.0s)"
+                phase_col = ORANGE
+
+            if phase_badge.winfo_exists():
+                phase_badge.configure(text=f"  {phase_txt}  ", text_color=phase_col)
+
+            render_mannequin_3d(
+                anim_canvas,
+                exercise=exercise,
+                rep_alpha=rep_alpha,
+                yaw_deg=anim_state["yaw"],
+                pitch_deg=anim_state["pitch"],
+                body_profile=body_profile,
+                is_peak=(rep_alpha >= 0.90)
+            )
+
+            self.after(28, draw_3d_loop)
+
+        self.after(30, draw_3d_loop)
 
     # =====================================================
     # ACTIVE WORKOUT

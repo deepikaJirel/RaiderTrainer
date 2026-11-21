@@ -95,6 +95,28 @@ class DataStore:
                 "volume_unit": ex_v_unit,
             }
 
+        raw_profile = record.get("body_profile")
+        if not isinstance(raw_profile, dict):
+            raw_profile = {}
+
+        gender = str(raw_profile.get("gender", "Male")).strip().title()
+        if gender not in ("Male", "Female", "Neutral"):
+            gender = "Male"
+
+        try:
+            height_cm = max(135.0, min(220.0, float(raw_profile.get("height_cm", 175.0))))
+        except (TypeError, ValueError):
+            height_cm = 175.0
+
+        try:
+            weight_kg = max(40.0, min(200.0, float(raw_profile.get("weight_kg", 75.0))))
+        except (TypeError, ValueError):
+            weight_kg = 75.0
+
+        unit_system = str(raw_profile.get("unit_system", "imperial")).lower()
+        if unit_system not in ("imperial", "metric"):
+            unit_system = "imperial"
+
         return {
             "password": str(record.get("password", "")),
             "role": str(record.get("role", "user")),
@@ -109,6 +131,12 @@ class DataStore:
                 "volume_unit": volume_unit,
                 "min_form_score": min_form_score,
                 "exercises": exercises_goals,
+            },
+            "body_profile": {
+                "gender": gender,
+                "height_cm": round(height_cm, 1),
+                "weight_kg": round(weight_kg, 1),
+                "unit_system": unit_system,
             },
         }
 
