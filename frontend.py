@@ -15,6 +15,15 @@ import hmac
 import secrets
 import shutil
 from tkinter import filedialog
+import io
+import struct
+import threading
+import wave
+
+try:
+    import winsound
+except ImportError:
+    winsound = None
 
 
 # =========================================================
@@ -101,6 +110,7 @@ class RaiderTrainerApp(ctk.CTk):
         self.camera_feed = None
         self.selected_camera_index = 0
         self.mirror_camera = True
+        self.audio_cues_enabled = True
 
         self.logo = self.load_logo()
 
@@ -302,7 +312,7 @@ class RaiderTrainerApp(ctk.CTk):
             with open(save_path, "w", encoding="utf-8") as file:
                 json.dump(payload, file, indent=4)
 
-                self.log_admin_action(
+            self.log_admin_action(
                 "BACKUP_EXPORT",
                 "system",
                 Path(save_path).name
@@ -404,17 +414,6 @@ class RaiderTrainerApp(ctk.CTk):
                     text=f"Restore failed: {error}",
                     text_color=RED
                 )
-
-        with open(
-            self.history_file,
-            "w",
-            encoding="utf-8"
-        ) as file:
-            json.dump(
-                self.history_by_user,
-                file,
-                indent=4
-            )
 
     def extract_weight(self, text, default_unit="lb"):
         cleaned = text.strip().replace(",", ".")
@@ -998,6 +997,180 @@ class RaiderTrainerApp(ctk.CTk):
                 text_color=MINT if self.mirror_camera else GRAY
             )
 
+    def toggle_audio_cues(self):
+        self.audio_cues_enabled = not self.audio_cues_enabled
+        if (
+            getattr(self, "audio_toggle_btn", None) is not None
+            and self.audio_toggle_btn.winfo_exists()
+        ):
+            self.audio_toggle_btn.configure(
+                text=f"AUDIO: {'ON' if self.audio_cues_enabled else 'OFF'}",
+                fg_color="#183A2D" if self.audio_cues_enabled else CARD_LIGHT,
+                text_color=MINT if self.audio_cues_enabled else GRAY
+            )
+        if self.audio_cues_enabled:
+            self.play_audio_cue("calibration")
+
+    def play_audio_cue(self, cue_type):
+        if not getattr(self, "audio_cues_enabled", True) or winsound is None:
+            return
+
+        # Pleasant musical note sequences: (frequency_hz, duration_sec, volume)
+        sequences = {
+            "calibration": [
+                (523.25, 0.09, 0.22),  # C5
+                (783.99, 0.14, 0.24)   # G5
+            ],
+            "correct": [
+                (523.25, 0.08, 0.24),  # C5
+                (659.25, 0.08, 0.25),  # E5
+                (783.99, 0.16, 0.28)   # G5
+            ],
+            "intermediate": [
+                (440.00, 0.10, 0.22),  # A4
+                (587.33, 0.14, 0.22)   # D5
+            ],
+            "wrong": [
+                (392.00, 0.11, 0.20),  # G4
+                (329.63, 0.16, 0.20)   # E4 (soft low reminder)
+            ],
+            "complete": [
+                (523.25, 0.08, 0.24),  # C5
+                (659.25, 0.08, 0.25),  # E5
+                (783.99, 0.08, 0.26),  # G5
+                (1046.50, 0.22, 0.28)  # C6
+            ]
+        }
+
+        notes = sequences.get(cue_type)
+        if not notes:
+            return
+
+        def _render_and_play():
+            try:
+                sample_rate = 22050
+                pcm_frames = bytearray()
+
+                for freq, dur, amp in notes:
+                    total_samples = int(sample_rate * dur)
+                    fade_samples = max(1, int(sample_rate * 0.018))
+
+                    for i in range(total_samples):
+                        t = i / sample_rate
+                        # Warm fundamental + subtle octave harmonic
+                        wave_val = (
+                            0.85 * math.sin(2.0 * math.pi * freq * t)
+                            + 0.15 * math.sin(2.0 * math.pi * (freq * 2.0) * t)
+                        )
+
+                        # Smooth attack and release envelope (prevents clicks)
+                        if i < fade_samples:
+                            env = i / fade_samples
+                        elif i > total_samples - fade_samples:
+                            env = (total_samples - i) / fade_samples
+                        else:
+                            env = 1.0
+
+                        sample = int(32767 * amp * env * wave_val)
+                        pcm_frames.extend(struct.pack("<h", sample))
+
+                wav_buffer = io.BytesIO()
+                with wave.open(wav_buffer, "wb") as wf:
+                    wf.setnchannels(1)
+                    wf.setsampwidth(2)
+                    wf.setframerate(sample_rate)
+                    wf.writeframes(bytes(pcm_frames))
+
+                winsound.PlaySound(
+                    wav_buffer.getvalue(),
+                    winsound.SND_MEMORY
+                )
+            except Exception:
+                pass
+
+        threading.Thread(
+            target=_render_and_play,
+            daemon=True
+        ).start()
+
+    def evaluate_live_form_cue(
+        self,
+        exercise,
+        points,
+        left_angle,
+        right_angle
+    ):
+        angle_diff = abs(left_angle - right_angle)
+
+        if exercise == "Bicep Curl":
+            # Check upper-arm / elbow drift relative to shoulder-hip vertical line
+            shoulder_span = max(
+                1.0,
+                math.hypot(
+                    float(points[5][0] - points[6][0]),
+                    float(points[5][1] - points[6][1])
+                )
+            )
+            left_elbow_drift = abs(float(points[7][0] - points[5][0])) / shoulder_span
+            right_elbow_drift = abs(float(points[8][0] - points[6][0])) / shoulder_span
+
+            if left_elbow_drift > 0.42 or right_elbow_drift > 0.42:
+                return (
+                    "Keep elbows tucked close to your sides — avoid swinging.",
+                    ORANGE
+                )
+            if angle_diff > 24:
+                return (
+                    f"Even out both arms (L: {int(left_angle)}° vs R: {int(right_angle)}°).",
+                    ORANGE
+                )
+            if self.pose_state == "up":
+                return (
+                    f"Curling up — squeeze at top (≤30°) • L: {int(left_angle)}° | R: {int(right_angle)}°",
+                    MINT
+                )
+            return (
+                f"Good posture • L: {int(left_angle)}° | R: {int(right_angle)}°",
+                MINT
+            )
+
+        elif exercise == "Shoulder Press":
+            if angle_diff > 24:
+                return (
+                    f"Press both dumbbells evenly (L: {int(left_angle)}° vs R: {int(right_angle)}°).",
+                    ORANGE
+                )
+            if self.pose_state == "up":
+                return (
+                    f"Pressing overhead — extend to ≥160° • L: {int(left_angle)}° | R: {int(right_angle)}°",
+                    MINT
+                )
+            return (
+                f"Set at shoulder level • L: {int(left_angle)}° | R: {int(right_angle)}°",
+                MINT
+            )
+
+        elif exercise == "Lateral Raise":
+            if angle_diff > 22:
+                return (
+                    f"Raise both arms evenly (L: {int(left_angle)}° vs R: {int(right_angle)}°).",
+                    ORANGE
+                )
+            if self.pose_state == "up":
+                return (
+                    f"Raising — reach parallel (≥75°) • L: {int(left_angle)}° | R: {int(right_angle)}°",
+                    MINT
+                )
+            return (
+                f"Controlled stance • L: {int(left_angle)}° | R: {int(right_angle)}°",
+                MINT
+            )
+
+        return (
+            f"Arms tracked • L: {int(left_angle)}° | R: {int(right_angle)}°",
+            MINT
+        )
+
 
     def toggle_pose_tracking(self):
         if self.pose_tracking_active:
@@ -1312,6 +1485,7 @@ class RaiderTrainerApp(ctk.CTk):
                 if held_sec >= self.calibration_required_sec:
                     self.calibration_passed = True
                     self.tracking_start_time = time.time()
+                    self.play_audio_cue("calibration")
                     self.form_status.configure(
                         text="GET READY (5s)",
                         fg_color="#4C3D22",
@@ -1379,16 +1553,22 @@ class RaiderTrainerApp(ctk.CTk):
                                 right_shoulder, right_elbow, right_wrist
                             )
 
+                        cue_text, cue_color = self.evaluate_live_form_cue(
+                            exercise,
+                            points,
+                            left_angle,
+                            right_angle
+                        )
                         if getattr(self, "pose_feedback_label", None) is not None:
                             self.pose_feedback_label.configure(
-                                text=(
-                                    f"Arms tracked  •  "
-                                    f"L: {int(left_angle)}°  |  R: {int(right_angle)}°"
-                                ),
-                                text_color=MINT
+                                text=cue_text,
+                                text_color=cue_color
                             )
 
-                        self.count_pose_rep(left_angle, right_angle)
+                        try:
+                            self.count_pose_rep(left_angle, right_angle)
+                        except Exception as rep_error:
+                            print("Rep tracking error:", rep_error)
                         if not self.pose_tracking_active:
                             return
 
@@ -1613,8 +1793,23 @@ class RaiderTrainerApp(ctk.CTk):
                 indent=4
             )
 
-    def save_current_rep(self):
-    # Find the record for this active workout
+
+    def save_current_rep(self, status=None):
+        if status is not None:
+            if status == "correct":
+                feedback_label = "Correct"
+            elif status == "intermediate":
+                feedback_label = "Intermediate"
+            else:
+                feedback_label = "Incorrect"
+
+            self.workout.setdefault("rep_feedback", []).append({
+                "set_number": self.workout.get("current_set", 1),
+                "rep_number": self.workout.get("current_rep", 1),
+                "form_feedback": feedback_label
+            })
+
+        # Find or create the record for this active workout
         if not self.workout.get("history_id"):
             record = {
                 "username": self.current_user,
@@ -1647,7 +1842,7 @@ class RaiderTrainerApp(ctk.CTk):
             return
 
         record["rep_feedback"] = list(
-            self.workout["rep_feedback"]
+            self.workout.get("rep_feedback", [])
         )
         record["correct"] = self.workout["correct"]
         record["intermediate"] = self.workout["intermediate"]
@@ -3271,7 +3466,7 @@ class RaiderTrainerApp(ctk.CTk):
         logout_btn = ctk.CTkButton(
             right_header,
             text="Log Out",
-            command=self.show_welcome,
+            command=self.logout,
             width=120,
             height=42,
             corner_radius=10,
@@ -4030,6 +4225,22 @@ class RaiderTrainerApp(ctk.CTk):
         )
         self.mirror_toggle_btn.pack(side="right", padx=(0, 12))
 
+        self.audio_toggle_btn = ctk.CTkButton(
+            camera_header,
+            text=f"AUDIO: {'ON' if self.audio_cues_enabled else 'OFF'}",
+            command=self.toggle_audio_cues,
+            width=98,
+            height=32,
+            corner_radius=8,
+            fg_color="#183A2D" if self.audio_cues_enabled else CARD_LIGHT,
+            hover_color="#29342F",
+            border_width=1,
+            border_color=BORDER,
+            text_color=MINT if self.audio_cues_enabled else GRAY,
+            font=("Arial", 11, "bold")
+        )
+        self.audio_toggle_btn.pack(side="right", padx=(0, 8))
+
         self.camera_selector = ctk.CTkOptionMenu(
             camera_header,
             values=camera_options,
@@ -4354,144 +4565,62 @@ class RaiderTrainerApp(ctk.CTk):
         self.end_confirm_pending = False
         self.finish_workout(ended_early=True)
 
-    def rep_completed(
-        self,
-        status
-    ):
-
-        feedback_labels = {
-            "correct": "Correct",
-            "intermediate": "Intermediate",
-            "wrong": "Incorrect"
-        }
-
-        rep_record = {
-            "set_number": self.workout["current_set"],
-            "rep_number": self.workout["current_rep"] + 1,
-            "form_feedback": feedback_labels[status]
-        }
-
-        self.workout["rep_feedback"].append(rep_record)
-
-        # Save this rep immediately
-        self.save_current_rep()
-
-        self.workout[
-            "current_rep"
-        ] += 1
-
-
-        self.workout[
-            status
-        ] += 1
-
-
-        self.workout[
-            "set_" + status
-        ] += 1
-
-        self.save_current_rep()
-
-
+    def rep_completed(self, status):
         if status == "correct":
-
+            self.workout["correct"] = int(self.workout.get("correct", 0)) + 1
+            self.workout["set_correct"] = int(self.workout.get("set_correct", 0)) + 1
             self.form_status.configure(
-
                 text="CORRECT",
-
-                fg_color="#244C36",
-
+                fg_color="#183A2D",
                 text_color=SUCCESS
             )
-
-
         elif status == "intermediate":
-
+            self.workout["intermediate"] = int(self.workout.get("intermediate", 0)) + 1
+            self.workout["set_intermediate"] = int(self.workout.get("set_intermediate", 0)) + 1
             self.form_status.configure(
-
                 text="INTERMEDIATE",
-
                 fg_color="#4C3D22",
-
                 text_color=ORANGE
             )
-
-
         else:
-
+            self.workout["wrong"] = int(self.workout.get("wrong", 0)) + 1
+            self.workout["set_wrong"] = int(self.workout.get("set_wrong", 0)) + 1
             self.form_status.configure(
-
                 text="WRONG",
-
                 fg_color="#4B252A",
-
                 text_color=RED
             )
 
+        self.play_audio_cue(status)
 
+        self.workout["current_rep"] = int(self.workout.get("current_rep", 0)) + 1
+        self.save_current_rep(status)
         self.update_workout_labels()
 
+        target_reps = int(self.workout.get("reps", 1))
+        target_sets = int(self.workout.get("sets", 1))
+        current_rep = int(self.workout["current_rep"])
+        current_set = int(self.workout.get("current_set", 1))
 
-        if (
-            self.workout["current_rep"]
-            >=
-            self.workout["reps"]
-        ):
+        # SET FINISHED
+        if current_rep >= target_reps:
+            self.stop_pose_tracking(update_ui=False)
+            self.play_audio_cue("complete")
 
-            if (
-                self.workout["current_set"]
-                <
-                self.workout["sets"]
-            ):
-
-                previous = (
-
-                    self.workout[
-                        "set_correct"
-                    ],
-
-                    self.workout[
-                        "set_intermediate"
-                    ],
-
-                    self.workout[
-                        "set_wrong"
-                    ]
-                )
-
-
-                self.workout[
-                    "current_set"
-                ] += 1
-
-
-                self.workout[
-                    "current_rep"
-                ] = 0
-
-
-                self.workout[
-                    "set_correct"
-                ] = 0
-
-                self.workout[
-                    "set_intermediate"
-                ] = 0
-
-                self.workout[
-                    "set_wrong"
-                ] = 0
-
-
-                self.show_rest(
-                    previous
-                )
-
-
+            if current_set >= target_sets:
+                self.finish_workout(ended_early=False)
             else:
-
-                self.finish_workout()
-
+                previous = (
+                    self.workout.get("set_correct", 0),
+                    self.workout.get("set_intermediate", 0),
+                    self.workout.get("set_wrong", 0)
+                )
+                self.workout["current_set"] = current_set + 1
+                self.workout["current_rep"] = 0
+                self.workout["set_correct"] = 0
+                self.workout["set_intermediate"] = 0
+                self.workout["set_wrong"] = 0
+                self.show_rest(previous)
 
     # =====================================================
     # REST PAGE
@@ -4499,7 +4628,7 @@ class RaiderTrainerApp(ctk.CTk):
 
     def show_rest(
         self,
-        previous
+        previous=(0, 0, 0)
     ):
 
         self.clear_screen()
@@ -4530,7 +4659,7 @@ class RaiderTrainerApp(ctk.CTk):
             + workout_wrong
         )
         workout_target_reps = (
-            self.workout["sets"] * self.workout["reps"]
+            int(self.workout["sets"]) * int(self.workout["reps"])
         )
         workout_score = (
             round(
