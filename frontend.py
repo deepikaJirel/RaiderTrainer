@@ -3666,31 +3666,35 @@ class RaiderTrainerApp(ctk.CTk):
                 pady=(4, 12)
             )
 
-        # PERSONAL RECORDS (PRs) STRIP
+        # PERSONAL RECORDS (PRs) 3-COLUMN GRID
         prs = self.compute_user_personal_records(user_history)
 
-        pr_row = ctk.CTkFrame(
+        pr_grid = ctk.CTkFrame(
             workspace,
             fg_color="transparent"
         )
-        pr_row.pack(
+        pr_grid.pack(
             fill="x",
             padx=36,
-            pady=(0, 12)
+            pady=(0, 10)
         )
+        for col_idx in range(3):
+            pr_grid.grid_columnconfigure(col_idx, weight=1, uniform="pr_cols")
 
         for idx, ex_name in enumerate(EXERCISE_NAMES):
+            r_idx, c_idx = divmod(idx, 3)
             ex_pr = prs[ex_name]
-            pr_card = self.card(pr_row)
-            pr_card.pack(
-                side="left",
-                fill="x",
-                expand=True,
-                padx=(0 if idx == 0 else 6, 0 if idx == len(EXERCISE_NAMES) - 1 else 6)
+            pr_card = self.card(pr_grid)
+            pr_card.grid(
+                row=r_idx,
+                column=c_idx,
+                sticky="ew",
+                padx=(0 if c_idx == 0 else 6, 0 if c_idx == 2 else 6),
+                pady=(0 if r_idx == 0 else 6, 0)
             )
 
             pr_top = ctk.CTkFrame(pr_card, fg_color="transparent")
-            pr_top.pack(fill="x", padx=18, pady=(12, 4))
+            pr_top.pack(fill="x", padx=16, pady=(10, 2))
 
             ctk.CTkLabel(
                 pr_top,
@@ -3702,7 +3706,7 @@ class RaiderTrainerApp(ctk.CTk):
             ctk.CTkLabel(
                 pr_top,
                 text=f"{ex_pr['sessions']} session(s)",
-                font=("Arial", 11),
+                font=("Arial", 10),
                 text_color=GRAY
             ).pack(side="right")
 
@@ -3713,72 +3717,79 @@ class RaiderTrainerApp(ctk.CTk):
                     f"Vol: {ex_pr['max_volume']}  •  "
                     f"Form: {ex_pr['best_score']}"
                 ),
-                font=("Arial", 12, "bold"),
+                font=("Arial", 11, "bold"),
                 text_color=WHITE
-            ).pack(anchor="w", padx=18, pady=(0, 12))
+            ).pack(anchor="w", padx=16, pady=(0, 10))
 
-        # PRIMARY ACTION CARDS (Driven by EXERCISES registry)
-        cards_row = ctk.CTkFrame(
+        # PRIMARY ACTION CARDS (2x3 Grid driven by EXERCISES registry)
+        cards_grid = ctk.CTkFrame(
             workspace,
             fg_color="transparent"
         )
-        cards_row.pack(
+        cards_grid.pack(
             fill="both",
             expand=True,
             padx=36,
-            pady=(4, 26)
+            pady=(2, 20)
         )
+        for col_idx in range(3):
+            cards_grid.grid_columnconfigure(col_idx, weight=1, uniform="ex_cols")
+        total_rows = (len(EXERCISE_NAMES) + 2) // 3
+        for row_idx in range(total_rows):
+            cards_grid.grid_rowconfigure(row_idx, weight=1)
 
         for idx, ex_name in enumerate(EXERCISE_NAMES):
+            r_idx, c_idx = divmod(idx, 3)
             cfg = EXERCISES[ex_name]
-            action_card = self.card(cards_row)
-            action_card.pack(
-                side="left",
-                fill="both",
-                expand=True,
-                padx=(0 if idx == 0 else 6, 0 if idx == len(EXERCISE_NAMES) - 1 else 6)
+            action_card = self.card(cards_grid)
+            action_card.grid(
+                row=r_idx,
+                column=c_idx,
+                sticky="nsew",
+                padx=(0 if c_idx == 0 else 6, 0 if c_idx == 2 else 6),
+                pady=(0 if r_idx == 0 else 8, 0)
             )
 
             ctk.CTkLabel(
                 action_card,
                 text=cfg["upper"],
-                font=("Arial", 20, "bold"),
+                font=("Arial", 18, "bold"),
                 text_color=WHITE
             ).pack(
                 anchor="w",
-                padx=22,
-                pady=(20, 6)
+                padx=20,
+                pady=(14, 4)
             )
 
             ctk.CTkLabel(
                 action_card,
                 text=cfg["short_desc"],
-                font=("Arial", 13),
+                font=("Arial", 12),
                 text_color=GRAY,
-                wraplength=235,
+                wraplength=245,
                 justify="left"
             ).pack(
                 anchor="w",
-                padx=22,
-                pady=(0, 14)
+                padx=20,
+                pady=(0, 8)
             )
 
             btn = ctk.CTkButton(
                 action_card,
                 text=cfg["button_text"],
                 command=lambda e=ex_name: self.show_workout_setup(e),
-                height=44,
-                corner_radius=12,
+                height=38,
+                corner_radius=10,
                 fg_color=GREEN,
                 hover_color=GREEN_HOVER,
                 text_color=WHITE,
-                font=("Arial", 13, "bold")
+                font=("Arial", 12, "bold")
             )
             btn.pack(
                 side="bottom",
                 fill="x",
-                padx=22,
-                pady=18
+                padx=20,
+                pady=(4, 14)
             )
 
     # =====================================================
