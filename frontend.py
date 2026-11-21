@@ -6,7 +6,7 @@ import cv2
 import easyocr
 from PIL import Image, ImageTk
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timedelta
 import string
 import csv
 import json
@@ -3451,6 +3451,110 @@ class RaiderTrainerApp(ctk.CTk):
 
         self.show_dashboard()
 
+
+    def compute_user_streak(self, user_history):
+        valid_dates = set()
+        for record in user_history:
+            raw_date = str(record.get("date", "")).strip()
+            for fmt in ("%m/%d/%Y", "%Y-%m-%d", "%m-%d-%Y"):
+                try:
+                    parsed = datetime.strptime(raw_date, fmt).date()
+                    valid_dates.add(parsed)
+                    break
+                except ValueError:
+                    continue
+
+        if not valid_dates:
+            return 0, 0
+
+        sorted_dates = sorted(valid_dates)
+
+        # Longest historical consecutive-day streak
+        longest = 1
+        run = 1
+        for idx in range(1, len(sorted_dates)):
+            if (sorted_dates[idx] - sorted_dates[idx - 1]).days == 1:
+                run += 1
+                longest = max(longest, run)
+            else:
+                run = 1
+
+        # Current active streak (must include today or yesterday)
+        today = datetime.now().date()
+        latest = sorted_dates[-1]
+        if (today - latest).days > 1:
+            current = 0
+        else:
+            current = 1
+            cursor = latest
+            while (cursor - timedelta(days=1)) in valid_dates:
+                current += 1
+                cursor -= timedelta(days=1)
+
+        return current, longest
+
+    def compute_user_personal_records(self, user_history):
+        exercises = ["Bicep Curl", "Shoulder Press", "Lateral Raise"]
+        prs = {}
+
+        for ex in exercises:
+            ex_records = [
+                r for r in user_history
+                if r.get("exercise") == ex
+            ]
+
+            best_weight_lb = 0.0
+            best_weight_label = "--"
+            best_volume_lb = 0.0
+            best_volume_label = "--"
+            best_score = -1
+            best_score_label = "--"
+
+            for r in ex_records:
+                c = int(r.get("correct", 0))
+                i = int(r.get("intermediate", 0))
+                w = int(r.get("wrong", 0))
+                total_reps = c + i + w
+
+                weight_str = str(r.get("weight", "0 lb")).strip()
+                parts = weight_str.split()
+                try:
+                    raw_val = float(parts[0])
+                except (ValueError, IndexError):
+                    raw_val = 0.0
+                unit = parts[1].lower() if len(parts) > 1 else "lb"
+                weight_in_lb = raw_val * 2.20462 if unit == "kg" else raw_val
+
+                if total_reps > 0 and weight_in_lb > best_weight_lb:
+                    best_weight_lb = weight_in_lb
+                    best_weight_label = weight_str
+
+                session_vol_lb = weight_in_lb * total_reps
+                if session_vol_lb > best_volume_lb:
+                    best_volume_lb = session_vol_lb
+                    raw_vol = raw_val * total_reps
+                    fmt_vol = (
+                        int(raw_vol)
+                        if raw_vol.is_integer()
+                        else round(raw_vol, 1)
+                    )
+                    best_volume_label = f"{fmt_vol} {unit}"
+
+                if total_reps >= 3:
+                    score = round(((c + 0.5 * i) / total_reps) * 100)
+                    if score > best_score:
+                        best_score = score
+                        best_score_label = f"{score}%"
+
+            prs[ex] = {
+                "sessions": len(ex_records),
+                "max_weight": best_weight_label,
+                "max_volume": best_volume_label,
+                "best_score": best_score_label
+            }
+
+        return prs
+
     def show_dashboard(self):
 
         self.clear_screen()
@@ -3464,7 +3568,7 @@ class RaiderTrainerApp(ctk.CTk):
         header.pack(
             fill="x",
             padx=50,
-            pady=(28, 12)
+            pady=(24, 10)
         )
 
 
@@ -3490,7 +3594,7 @@ class RaiderTrainerApp(ctk.CTk):
 
         ctk.CTkLabel(
             left_header,
-            text="Track your exercises, form score, and workout history.",
+            text="Track your exercises, personal records, streak, and workout history.",
             font=("Arial", 14),
             text_color=GRAY
         ).pack(
@@ -3528,6 +3632,7 @@ class RaiderTrainerApp(ctk.CTk):
             side="left",
             padx=(0, 10)
         )
+
 
         history_header_btn = ctk.CTkButton(
             right_header,
@@ -3591,7 +3696,7 @@ class RaiderTrainerApp(ctk.CTk):
         )
 
 
-        # USER METRICS SUMMARY ROW
+        # USER METRICS, STREAK & PERSONAL RECORDS
 
         user_history = [
             workout for workout in self.history
@@ -3624,6 +3729,15 @@ class RaiderTrainerApp(ctk.CTk):
         else:
             form_score_text = "--"
 
+        current_streak, longest_streak = self.compute_user_streak(
+            user_history
+        )
+        streak_value_txt = (
+            f"{current_streak} day{'s' if current_streak != 1 else ''}"
+        )
+        streak_sub_txt = (
+            f"Best: {longest_streak} day{'s' if longest_streak != 1 else ''}"
+        )
 
         stats_row = ctk.CTkFrame(
             self,
@@ -3633,47 +3747,117 @@ class RaiderTrainerApp(ctk.CTk):
         stats_row.pack(
             fill="x",
             padx=50,
-            pady=(8, 18)
+            pady=(6, 12)
         )
 
 
         metrics = [
-            ("WORKOUTS COMPLETED", str(total_workouts), MINT),
-            ("TOTAL REPS TRACKED", str(total_reps), WHITE),
-            ("OVERALL FORM SCORE", form_score_text, SUCCESS)
+            ("WORKOUTS LOGGED", str(total_workouts), "All sessions", MINT),
+            ("TOTAL REPS TRACKED", str(total_reps), "Cumulative volume", WHITE),
+            ("OVERALL FORM SCORE", form_score_text, "Weighted accuracy", SUCCESS),
+            (
+                "ACTIVE STREAK",
+                streak_value_txt,
+                streak_sub_txt,
+                ORANGE if current_streak > 0 else GRAY
+            )
         ]
 
 
-        for idx, (label_txt, value_txt, accent_color) in enumerate(metrics):
+        for idx, (label_txt, value_txt, sub_txt, accent_color) in enumerate(metrics):
             metric_card = self.card(stats_row)
             metric_card.pack(
                 side="left",
                 fill="both",
                 expand=True,
-                padx=(0 if idx == 0 else 8, 0 if idx == 2 else 8)
+                padx=(0 if idx == 0 else 6, 0 if idx == len(metrics) - 1 else 6)
             )
 
             ctk.CTkLabel(
                 metric_card,
                 text=label_txt,
-                font=("Arial", 11, "bold"),
+                font=("Arial", 10, "bold"),
                 text_color=GRAY
             ).pack(
                 anchor="w",
-                padx=22,
-                pady=(18, 4)
+                padx=20,
+                pady=(14, 2)
             )
 
             ctk.CTkLabel(
                 metric_card,
                 text=value_txt,
-                font=("Arial", 30, "bold"),
+                font=("Arial", 26, "bold"),
                 text_color=accent_color
             ).pack(
                 anchor="w",
-                padx=22,
-                pady=(0, 18)
+                padx=20
             )
+
+            ctk.CTkLabel(
+                metric_card,
+                text=sub_txt,
+                font=("Arial", 11),
+                text_color=GRAY
+            ).pack(
+                anchor="w",
+                padx=20,
+                pady=(1, 12)
+            )
+
+
+        # PERSONAL RECORDS (PRs) STRIP
+
+        prs = self.compute_user_personal_records(user_history)
+
+        pr_row = ctk.CTkFrame(
+            self,
+            fg_color="transparent"
+        )
+        pr_row.pack(
+            fill="x",
+            padx=50,
+            pady=(0, 12)
+        )
+
+        pr_exercises = ["Bicep Curl", "Shoulder Press", "Lateral Raise"]
+        for idx, ex_name in enumerate(pr_exercises):
+            ex_pr = prs[ex_name]
+            pr_card = self.card(pr_row)
+            pr_card.pack(
+                side="left",
+                fill="x",
+                expand=True,
+                padx=(0 if idx == 0 else 8, 0 if idx == 2 else 8)
+            )
+
+            pr_top = ctk.CTkFrame(pr_card, fg_color="transparent")
+            pr_top.pack(fill="x", padx=20, pady=(12, 4))
+
+            ctk.CTkLabel(
+                pr_top,
+                text=f"{ex_name.upper()} PRs",
+                font=("Arial", 11, "bold"),
+                text_color=MINT
+            ).pack(side="left")
+
+            ctk.CTkLabel(
+                pr_top,
+                text=f"{ex_pr['sessions']} session(s)",
+                font=("Arial", 11),
+                text_color=GRAY
+            ).pack(side="right")
+
+            ctk.CTkLabel(
+                pr_card,
+                text=(
+                    f"Max Weight: {ex_pr['max_weight']}   •   "
+                    f"Best Vol: {ex_pr['max_volume']}   •   "
+                    f"Top Form: {ex_pr['best_score']}"
+                ),
+                font=("Arial", 12, "bold"),
+                text_color=WHITE
+            ).pack(anchor="w", padx=20, pady=(0, 12))
 
 
         # PRIMARY ACTION CARDS
@@ -3687,7 +3871,7 @@ class RaiderTrainerApp(ctk.CTk):
             fill="both",
             expand=True,
             padx=50,
-            pady=(4, 40)
+            pady=(4, 28)
         )
 
 
@@ -3733,7 +3917,7 @@ class RaiderTrainerApp(ctk.CTk):
             ).pack(
                 anchor="w",
                 padx=24,
-                pady=(26, 8)
+                pady=(20, 6)
             )
 
             ctk.CTkLabel(
@@ -3746,14 +3930,14 @@ class RaiderTrainerApp(ctk.CTk):
             ).pack(
                 anchor="w",
                 padx=24,
-                pady=(0, 24)
+                pady=(0, 16)
             )
 
             btn = ctk.CTkButton(
                 action_card,
                 text=btn_txt,
                 command=cmd,
-                height=46,
+                height=44,
                 corner_radius=12,
                 fg_color=btn_color,
                 hover_color=GREEN_HOVER if btn_color == GREEN else "#29342F",
@@ -3767,7 +3951,7 @@ class RaiderTrainerApp(ctk.CTk):
                 side="bottom",
                 fill="x",
                 padx=24,
-                pady=24
+                pady=18
             )
 
 
