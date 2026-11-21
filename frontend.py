@@ -65,6 +65,9 @@ class RaiderTrainerApp(ctk.CTk):
         self.lowest_right_angle = 180
         self.tracking_start_time = 0
         self.pose_tracking_active = False
+        self.calibration_passed = False
+        self.calibration_hold_start = None
+        self.calibration_required_sec = 2.0
         # Used to stop old timers when switching screens
         self.screen_token = 0
 
@@ -1002,6 +1005,60 @@ class RaiderTrainerApp(ctk.CTk):
         else:
             self.start_pose_tracking()
 
+    def evaluate_framing_calibration(self, result, exercise):
+        if result is None or result.keypoints is None:
+            return False, "No person detected — step into camera view."
+
+        keypoints_xy = result.keypoints.xy
+        if keypoints_xy.shape[0] == 0:
+            return False, "No person detected — step into camera view."
+
+        points = keypoints_xy[0].cpu().numpy()
+
+        # Check confidence scores when provided by YOLOv8-pose
+        confs = None
+        if getattr(result.keypoints, "conf", None) is not None:
+            if result.keypoints.conf.shape[0] > 0:
+                confs = result.keypoints.conf[0].cpu().numpy()
+
+        if exercise == "Lateral Raise":
+            req_indices = [5, 6, 9, 10, 11, 12]
+            joint_desc = "hips, shoulders & wrists"
+        else:
+            req_indices = [5, 6, 7, 8, 9, 10]
+            joint_desc = "shoulders, elbows & wrists"
+
+        for idx in req_indices:
+            x_val, y_val = points[idx]
+            if x_val <= 0 or y_val <= 0:
+                return (
+                    False,
+                    f"Framing check: keep {joint_desc} fully in frame."
+                )
+            if confs is not None and confs[idx] < 0.50:
+                return (
+                    False,
+                    f"Low keypoint confidence — improve lighting or step back ({joint_desc})."
+                )
+
+        # Verify user isn't standing too close or too far based on shoulder width
+        shoulder_span = math.hypot(
+            float(points[5][0] - points[6][0]),
+            float(points[5][1] - points[6][1])
+        )
+        if shoulder_span < 45:
+            return (
+                False,
+                "Too far from camera — step closer so joints track accurately."
+            )
+        if shoulder_span > 460:
+            return (
+                False,
+                "Too close to camera — step back so full arm range fits in frame."
+            )
+
+        return True, "Framing locked — hold steady..."
+
     def start_pose_tracking(self):
         if self.workout["exercise"] not in (
             "Bicep Curl",
@@ -1055,8 +1112,29 @@ class RaiderTrainerApp(ctk.CTk):
             self.pose_state = "down"
             self.lowest_left_angle = 180
             self.lowest_right_angle = 180
-            self.tracking_start_time = time.time()
+            self.tracking_start_time = 0
             self.pose_tracking_active = True
+
+            # Require calibration before Set 1; skip recalibration between sets
+            is_first_set = (
+                self.workout.get("current_set", 1) == 1
+                and self.workout.get("current_rep", 0) == 0
+            )
+            if is_first_set:
+                self.calibration_passed = False
+                self.calibration_hold_start = None
+                initial_badge = "CALIBRATING FRAMING"
+                initial_hint = (
+                    "Step back so hips, shoulders & wrists are visible."
+                    if self.workout["exercise"] == "Lateral Raise"
+                    else "Step back so shoulders, elbows & wrists are visible."
+                )
+            else:
+                self.calibration_passed = True
+                self.calibration_hold_start = None
+                self.tracking_start_time = time.time()
+                initial_badge = "GET READY (5s)"
+                initial_hint = "Get into starting position for your next set."
 
             if getattr(self, "track_toggle_btn", None) is not None:
                 self.track_toggle_btn.configure(
@@ -1074,19 +1152,14 @@ class RaiderTrainerApp(ctk.CTk):
                 )
 
             self.form_status.configure(
-                text="GET READY (5s)",
+                text=initial_badge,
                 fg_color="#4C3D22",
                 text_color=ORANGE
             )
 
             if getattr(self, "pose_feedback_label", None) is not None:
-                framing_hint = (
-                    "Step back so hips, shoulders & wrists are visible."
-                    if self.workout["exercise"] == "Lateral Raise"
-                    else "Step back so shoulders, elbows & wrists are visible."
-                )
                 self.pose_feedback_label.configure(
-                    text=framing_hint,
+                    text=initial_hint,
                     text_color=MINT
                 )
 
@@ -1202,77 +1275,138 @@ class RaiderTrainerApp(ctk.CTk):
 
         # Run YOLO pose detection
         results = self.pose_model(frame, verbose=False)
-        body_visible = False
+        result = results[0] if results else None
         exercise = self.workout.get("exercise", "")
 
-        if results and results[0].keypoints is not None:
-            keypoints = results[0].keypoints.xy
+        # Phase 1: Pre-set keypoint & framing calibration check
+        if not self.calibration_passed:
+            is_framed, cal_msg = self.evaluate_framing_calibration(
+                result,
+                exercise
+            )
 
-            if keypoints.shape[0] > 0:
-                points = keypoints[0].cpu().numpy()
+            if result is not None:
+                frame = result.plot()
 
-                # COCO keypoint indexes
-                left_shoulder = points[5]
-                left_elbow = points[7]
-                left_wrist = points[9]
-                left_hip = points[11]
+            if is_framed:
+                if self.calibration_hold_start is None:
+                    self.calibration_hold_start = time.time()
 
-                right_shoulder = points[6]
-                right_elbow = points[8]
-                right_wrist = points[10]
-                right_hip = points[12]
+                held_sec = time.time() - self.calibration_hold_start
+                pct = min(
+                    100,
+                    int((held_sec / self.calibration_required_sec) * 100)
+                )
 
-                if exercise == "Lateral Raise":
-                    required = points[[5, 6, 9, 10, 11, 12]]
-                else:
-                    required = points[[5, 6, 7, 8, 9, 10]]
+                self.form_status.configure(
+                    text=f"CALIBRATING ({pct}%)",
+                    fg_color="#183A2D",
+                    text_color=SUCCESS
+                )
+                if getattr(self, "pose_feedback_label", None) is not None:
+                    self.pose_feedback_label.configure(
+                        text=f"Framing locked — hold steady ({pct}%)...",
+                        text_color=SUCCESS
+                    )
 
-                if (required > 0).all():
-                    body_visible = True
-
-                    if exercise == "Lateral Raise":
-                        left_angle = self.calculate_angle(
-                            left_hip, left_shoulder, left_wrist
-                        )
-                        right_angle = self.calculate_angle(
-                            right_hip, right_shoulder, right_wrist
-                        )
-                    else:
-                        left_angle = self.calculate_angle(
-                            left_shoulder, left_elbow, left_wrist
-                        )
-                        right_angle = self.calculate_angle(
-                            right_shoulder, right_elbow, right_wrist
-                        )
-
+                if held_sec >= self.calibration_required_sec:
+                    self.calibration_passed = True
+                    self.tracking_start_time = time.time()
+                    self.form_status.configure(
+                        text="GET READY (5s)",
+                        fg_color="#4C3D22",
+                        text_color=ORANGE
+                    )
                     if getattr(self, "pose_feedback_label", None) is not None:
                         self.pose_feedback_label.configure(
-                            text=(
-                                f"Arms tracked  •  "
-                                f"L: {int(left_angle)}°  |  R: {int(right_angle)}°"
-                            ),
+                            text="Calibration complete! Get into starting position.",
                             text_color=MINT
                         )
+            else:
+                self.calibration_hold_start = None
+                self.form_status.configure(
+                    text="CALIBRATING FRAMING",
+                    fg_color="#4C3D22",
+                    text_color=ORANGE
+                )
+                if getattr(self, "pose_feedback_label", None) is not None:
+                    self.pose_feedback_label.configure(
+                        text=cal_msg,
+                        text_color=ORANGE
+                    )
 
-                    self.count_pose_rep(left_angle, right_angle)
-                    if not self.pose_tracking_active:
-                        return
+        # Phase 2: Active rep angle tracking
+        else:
+            body_visible = False
 
-            frame = results[0].plot()
+            if result is not None and result.keypoints is not None:
+                keypoints = result.keypoints.xy
 
-        if (
-            not body_visible
-            and getattr(self, "pose_feedback_label", None) is not None
-        ):
-            missing_msg = (
-                "Hips or wrists out of frame — step back so waist-to-head shows."
-                if exercise == "Lateral Raise"
-                else "Arms out of frame — step back so elbows & wrists show."
-            )
-            self.pose_feedback_label.configure(
-                text=missing_msg,
-                text_color=ORANGE
-            )
+                if keypoints.shape[0] > 0:
+                    points = keypoints[0].cpu().numpy()
+
+                    # COCO keypoint indexes
+                    left_shoulder = points[5]
+                    left_elbow = points[7]
+                    left_wrist = points[9]
+                    left_hip = points[11]
+
+                    right_shoulder = points[6]
+                    right_elbow = points[8]
+                    right_wrist = points[10]
+                    right_hip = points[12]
+
+                    if exercise == "Lateral Raise":
+                        required = points[[5, 6, 9, 10, 11, 12]]
+                    else:
+                        required = points[[5, 6, 7, 8, 9, 10]]
+
+                    if (required > 0).all():
+                        body_visible = True
+
+                        if exercise == "Lateral Raise":
+                            left_angle = self.calculate_angle(
+                                left_hip, left_shoulder, left_wrist
+                            )
+                            right_angle = self.calculate_angle(
+                                right_hip, right_shoulder, right_wrist
+                            )
+                        else:
+                            left_angle = self.calculate_angle(
+                                left_shoulder, left_elbow, left_wrist
+                            )
+                            right_angle = self.calculate_angle(
+                                right_shoulder, right_elbow, right_wrist
+                            )
+
+                        if getattr(self, "pose_feedback_label", None) is not None:
+                            self.pose_feedback_label.configure(
+                                text=(
+                                    f"Arms tracked  •  "
+                                    f"L: {int(left_angle)}°  |  R: {int(right_angle)}°"
+                                ),
+                                text_color=MINT
+                            )
+
+                        self.count_pose_rep(left_angle, right_angle)
+                        if not self.pose_tracking_active:
+                            return
+
+                frame = result.plot()
+
+            if (
+                not body_visible
+                and getattr(self, "pose_feedback_label", None) is not None
+            ):
+                missing_msg = (
+                    "Hips or wrists out of frame — step back so waist-to-head shows."
+                    if exercise == "Lateral Raise"
+                    else "Arms out of frame — step back so elbows & wrists show."
+                )
+                self.pose_feedback_label.configure(
+                    text=missing_msg,
+                    text_color=ORANGE
+                )
 
         # Show the camera inside the existing GUI
         frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
