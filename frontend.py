@@ -115,6 +115,7 @@ class RaiderTrainerApp(ctk.CTk):
         self.ocr_reader = None
         self.camera_feed = None
         self.selected_camera_index = 0
+        self.available_cameras = None
         self.mirror_camera = True
         self.audio_cues_enabled = True
 
@@ -1034,7 +1035,12 @@ class RaiderTrainerApp(ctk.CTk):
 
         return angle
 
-    def detect_available_cameras(self, max_indices=4):
+    def detect_available_cameras(self, max_indices=4, probe_hardware=False):
+        if not probe_hardware:
+            if getattr(self, "available_cameras", None) is not None:
+                return list(self.available_cameras)
+            return list(range(max_indices))
+
         available = []
         for idx in range(max_indices):
             cap = cv2.VideoCapture(idx, cv2.CAP_DSHOW)
@@ -1042,7 +1048,9 @@ class RaiderTrainerApp(ctk.CTk):
                 available.append(idx)
             if cap is not None:
                 cap.release()
-        return available if available else [0]
+
+        self.available_cameras = available if available else [0]
+        return list(self.available_cameras)
 
     def on_camera_selected(self, choice):
         try:
@@ -1355,6 +1363,11 @@ class RaiderTrainerApp(ctk.CTk):
 
             self.camera_feed.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
             self.camera_feed.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+
+            if self.available_cameras is None:
+                self.available_cameras = [self.selected_camera_index]
+            elif self.selected_camera_index not in self.available_cameras:
+                self.available_cameras.append(self.selected_camera_index)
 
             self.pose_state = "down"
             self.lowest_left_angle = 180
