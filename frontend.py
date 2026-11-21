@@ -1937,12 +1937,12 @@ class RaiderTrainerApp(ctk.CTk):
 
         self.save_exercise_history()
 
-    def show_workout_completed(self):
+    def show_workout_completed(self, back_command=None):
         self.clear_screen()
 
         self.top_bar(
             "Workout Analytics",
-            self.show_dashboard
+            back_command if back_command is not None else self.show_dashboard
         )
 
         exercise = self.workout.get("exercise", "Workout")
@@ -5460,6 +5460,14 @@ class RaiderTrainerApp(ctk.CTk):
             return
 
 
+        ctk.CTkLabel(
+            scroll,
+            text="Click any workout card or VIEW DETAILS to inspect full set-by-set analytics.",
+            font=("Arial", 12),
+            text_color=GRAY
+        ).pack(anchor="w", pady=(0, 8))
+
+
         for workout in reversed(user_history):
 
             history_card = self.card(scroll)
@@ -5503,19 +5511,37 @@ class RaiderTrainerApp(ctk.CTk):
                 pady=(16, 4)
             )
 
-            ctk.CTkLabel(
+            title_lbl = ctk.CTkLabel(
                 hist_top,
                 text=workout["exercise"],
                 font=("Arial", 18, "bold"),
                 text_color=WHITE
-            ).pack(side="left")
+            )
+            title_lbl.pack(side="left")
 
-            ctk.CTkLabel(
+            details_btn = ctk.CTkButton(
+                hist_top,
+                text="VIEW DETAILS  →",
+                command=lambda w=workout: self.open_history_workout_detail(w),
+                width=135,
+                height=30,
+                corner_radius=8,
+                fg_color=CARD_LIGHT,
+                hover_color="#29342F",
+                border_width=1,
+                border_color=BORDER,
+                text_color=MINT,
+                font=("Arial", 11, "bold")
+            )
+            details_btn.pack(side="right", padx=(12, 0))
+
+            badge_lbl = ctk.CTkLabel(
                 hist_top,
                 text=hist_badge,
                 font=("Arial", 11, "bold"),
                 text_color=hist_badge_color
-            ).pack(side="right")
+            )
+            badge_lbl.pack(side="right")
 
             planned_reps = workout.get("sets", 1) * workout.get("reps", 1)
 
@@ -5528,16 +5554,44 @@ class RaiderTrainerApp(ctk.CTk):
                 f"Form Score: {score}%"
             )
 
-            ctk.CTkLabel(
+            details_lbl = ctk.CTkLabel(
                 history_card,
                 text=details,
                 text_color=GRAY,
                 font=("Arial", 13)
-            ).pack(
+            )
+            details_lbl.pack(
                 anchor="w",
                 padx=20,
                 pady=(0, 16)
             )
+
+            # Make the card and its labels clickable with hover highlight
+            def bind_card_click(card_widget, widgets, record):
+                def on_enter(_event):
+                    card_widget.configure(border_color=GREEN)
+
+                def on_leave(_event):
+                    card_widget.configure(border_color=BORDER)
+
+                def on_click(_event):
+                    self.open_history_workout_detail(record)
+
+                for w in [card_widget] + widgets:
+                    w.configure(cursor="hand2")
+                    w.bind("<Enter>", on_enter)
+                    w.bind("<Leave>", on_leave)
+                    w.bind("<Button-1>", on_click)
+
+            bind_card_click(
+                history_card,
+                [hist_top, title_lbl, badge_lbl, details_lbl],
+                workout
+            )
+
+    def open_history_workout_detail(self, workout_record):
+        self.workout = self.normalize_workout_record(workout_record)
+        self.show_workout_completed(back_command=self.show_history)
 
 
     # =====================================================
