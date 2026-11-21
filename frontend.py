@@ -83,6 +83,11 @@ class RaiderTrainerApp(ctk.CTk):
             / "exercise.json"
         )
 
+        self.audit_file = (
+            self.data_dir
+            / "admin_audit.json"
+        )
+
         self.users = self.load_users()
         self.history = self.load_exercise_history()
 
@@ -232,6 +237,42 @@ class RaiderTrainerApp(ctk.CTk):
             provided_password
         )
 
+    def load_admin_audit(self):
+        self.audit_file.parent.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+        if not self.audit_file.exists():
+            with open(self.audit_file, "w", encoding="utf-8") as file:
+                json.dump({"audit_log": []}, file, indent=4)
+            return []
+
+        try:
+            with open(self.audit_file, "r", encoding="utf-8") as file:
+                data = json.load(file)
+            entries = data.get("audit_log", [])
+            return entries if isinstance(entries, list) else []
+        except (json.JSONDecodeError, OSError):
+            return []
+
+    def log_admin_action(self, action, target_user, details=""):
+        entries = self.load_admin_audit()
+        entries.append(
+            {
+                "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "admin": self.current_user or "system",
+                "action": action,
+                "target": target_user,
+                "details": details
+            }
+        )
+        # Keep most recent 250 audit entries
+        entries = entries[-250:]
+
+        with open(self.audit_file, "w", encoding="utf-8") as file:
+            json.dump({"audit_log": entries}, file, indent=4)
+
     def backup_app_data(self):
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         default_name = f"raidertrainer_backup_{timestamp}.json"
@@ -255,6 +296,12 @@ class RaiderTrainerApp(ctk.CTk):
         try:
             with open(save_path, "w", encoding="utf-8") as file:
                 json.dump(payload, file, indent=4)
+
+                self.log_admin_action(
+                "BACKUP_EXPORT",
+                "system",
+                Path(save_path).name
+            )
 
             if (
                 getattr(self, "admin_message", None) is not None
@@ -324,6 +371,12 @@ class RaiderTrainerApp(ctk.CTk):
             self.history = restored_history
             self.save_users()
             self.save_exercise_history()
+
+            self.log_admin_action(
+                "BACKUP_RESTORE",
+                "system",
+                f"Restored {len(self.users)} user(s) from {Path(open_path).name}"
+            )
 
             self.show_admin()
             if (
@@ -1242,6 +1295,19 @@ class RaiderTrainerApp(ctk.CTk):
             with open(self.exercise_file, "w", encoding="utf-8") as file:
                 json.dump({"workout_history": []}, file, indent=4)
             return []
+        
+    def save_exercise_history(self):
+        self.exercise_file.parent.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+        with open(self.exercise_file, "w", encoding="utf-8") as file:
+            json.dump(
+                {"workout_history": self.history},
+                file,
+                indent=4
+            )
 
     def save_current_rep(self):
     # Find the record for this active workout
@@ -4517,299 +4583,484 @@ class RaiderTrainerApp(ctk.CTk):
 
         self.clear_screen()
 
+        self.delete_confirm_target = None
 
         top = ctk.CTkFrame(
             self,
             fg_color="transparent"
         )
-
         top.pack(
             fill="x",
             padx=45,
-            pady=30
+            pady=(26, 12)
         )
 
-
-        ctk.CTkLabel(
-
+        title_col = ctk.CTkFrame(
             top,
-
-            text="ADMIN DASHBOARD",
-
-            font=("Arial", 28, "bold"),
-
-            text_color=WHITE
-
-        ).pack(
-            side="left"
-        )
-
-
-        ctk.CTkButton(
-
-            top,
-
-            text="Log Out",
-
-            command=self.logout,
-
-            width=100,
-
-            fg_color=CARD_LIGHT,
-
-            hover_color="#4A2528",
-
-            text_color=RED
-
-        ).pack(
-            side="right"
-        )
-
-
-        ctk.CTkButton(
-
-            top,
-
-            text="Restore Backup",
-
-            command=self.restore_app_data,
-
-            width=140,
-
-            fg_color=CARD_LIGHT,
-
-            hover_color="#29342F",
-
-            text_color=ORANGE
-
-        ).pack(
-            side="right",
-            padx=(0, 10)
-        )
-
-
-        ctk.CTkButton(
-
-            top,
-
-            text="Export Backup",
-
-            command=self.backup_app_data,
-
-            width=140,
-
-            fg_color=CARD_LIGHT,
-
-            hover_color="#29342F",
-
-            text_color=MINT
-
-        ).pack(
-            side="right",
-            padx=(0, 10)
-        )
-
-
-        self.admin_message = ctk.CTkLabel(
-
-            self,
-
-            text="",
-
-            font=("Arial", 14, "bold"),
-
-            text_color=MINT
-        )
-
-        self.admin_message.pack()
-
-
-        scroll = ctk.CTkScrollableFrame(
-
-            self,
-
             fg_color="transparent"
         )
+        title_col.pack(side="left")
 
-        scroll.pack(
+        ctk.CTkLabel(
+            title_col,
+            text="ADMIN DASHBOARD",
+            font=("Arial", 28, "bold"),
+            text_color=WHITE
+        ).pack(anchor="w")
 
-            fill="both",
+        ctk.CTkLabel(
+            title_col,
+            text=f"Signed in as {self.current_user}  •  Manage users, roles, security & backups",
+            font=("Arial", 13),
+            text_color=GRAY
+        ).pack(anchor="w", pady=(2, 0))
 
-            expand=True,
+        ctk.CTkButton(
+            top,
+            text="Log Out",
+            command=self.logout,
+            width=100,
+            height=38,
+            corner_radius=10,
+            fg_color="#3D1F23",
+            hover_color="#542A30",
+            text_color=RED,
+            font=("Arial", 12, "bold")
+        ).pack(side="right")
 
-            padx=50,
+        ctk.CTkButton(
+            top,
+            text="Audit Log",
+            command=self.open_audit_log_modal,
+            width=115,
+            height=38,
+            corner_radius=10,
+            fg_color=CARD_LIGHT,
+            hover_color="#29342F",
+            border_width=1,
+            border_color=BORDER,
+            text_color=WHITE,
+            font=("Arial", 12, "bold")
+        ).pack(side="right", padx=(0, 8))
 
-            pady=20
+        ctk.CTkButton(
+            top,
+            text="Restore Backup",
+            command=self.restore_app_data,
+            width=130,
+            height=38,
+            corner_radius=10,
+            fg_color=CARD_LIGHT,
+            hover_color="#29342F",
+            border_width=1,
+            border_color=BORDER,
+            text_color=ORANGE,
+            font=("Arial", 12, "bold")
+        ).pack(side="right", padx=(0, 8))
+
+        ctk.CTkButton(
+            top,
+            text="Export Backup",
+            command=self.backup_app_data,
+            width=130,
+            height=38,
+            corner_radius=10,
+            fg_color=CARD_LIGHT,
+            hover_color="#29342F",
+            border_width=1,
+            border_color=BORDER,
+            text_color=MINT,
+            font=("Arial", 12, "bold")
+        ).pack(side="right", padx=(0, 8))
+
+        ctk.CTkButton(
+            top,
+            text="+ New User",
+            command=self.open_create_user_modal,
+            width=120,
+            height=38,
+            corner_radius=10,
+            fg_color=GREEN,
+            hover_color=GREEN_HOVER,
+            text_color=WHITE,
+            font=("Arial", 12, "bold")
+        ).pack(side="right", padx=(0, 8))
+
+        # Summary KPI Strip
+        total_accounts = len(self.users)
+        admin_count = sum(
+            1 for u in self.users.values() if u.get("role") == "admin"
+        )
+        locked_count = sum(
+            1 for u in self.users.values() if u.get("locked", False)
+        )
+        reset_pending_count = sum(
+            1 for u in self.users.values() if u.get("must_change_password", False)
         )
 
+        kpi_bar = ctk.CTkFrame(
+            self,
+            fg_color="transparent"
+        )
+        kpi_bar.pack(
+            fill="x",
+            padx=45,
+            pady=(0, 12)
+        )
 
-        for username, user in self.users.items():
+        admin_kpis = [
+            ("TOTAL ACCOUNTS", str(total_accounts), WHITE),
+            ("ADMINISTRATORS", str(admin_count), MINT),
+            ("LOCKED ACCOUNTS", str(locked_count), RED if locked_count else GRAY),
+            ("RESET PENDING", str(reset_pending_count), ORANGE if reset_pending_count else GRAY)
+        ]
 
-            if user.get("role") == "admin":
+        for idx, (k_title, k_val, k_color) in enumerate(admin_kpis):
+            k_card = self.card(kpi_bar)
+            k_card.pack(
+                side="left",
+                fill="x",
+                expand=True,
+                padx=(0 if idx == 0 else 6, 0 if idx == 3 else 6)
+            )
+            ctk.CTkLabel(
+                k_card,
+                text=k_title,
+                font=("Arial", 10, "bold"),
+                text_color=GRAY
+            ).pack(anchor="w", padx=16, pady=(10, 2))
+            ctk.CTkLabel(
+                k_card,
+                text=k_val,
+                font=("Arial", 22, "bold"),
+                text_color=k_color
+            ).pack(anchor="w", padx=16, pady=(0, 10))
 
+        # Search & Filter Controls
+        filter_bar = ctk.CTkFrame(
+            self,
+            fg_color="transparent"
+        )
+        filter_bar.pack(
+            fill="x",
+            padx=45,
+            pady=(0, 8)
+        )
+
+        self.admin_search_var = ctk.StringVar(
+            value=getattr(self, "_saved_admin_search", "")
+        )
+        search_entry = ctk.CTkEntry(
+            filter_bar,
+            textvariable=self.admin_search_var,
+            placeholder_text="Search username...",
+            width=280,
+            height=38,
+            corner_radius=10,
+            fg_color=CARD_LIGHT,
+            border_color=BORDER,
+            text_color=WHITE
+        )
+        search_entry.pack(side="left", padx=(0, 12))
+
+        self.admin_filter_selector = ctk.CTkSegmentedButton(
+            filter_bar,
+            values=["All", "Active", "Locked", "Reset Pending", "Admins"],
+            height=38,
+            fg_color=CARD_LIGHT,
+            selected_color=GREEN,
+            selected_hover_color=GREEN_HOVER,
+            unselected_color=CARD_LIGHT,
+            unselected_hover_color="#29342F",
+            text_color=WHITE,
+            command=lambda _: self.render_admin_user_list()
+        )
+        self.admin_filter_selector.set(
+            getattr(self, "_saved_admin_filter", "All")
+        )
+        self.admin_filter_selector.pack(side="left")
+
+        self.admin_message = ctk.CTkLabel(
+            self,
+            text="",
+            font=("Arial", 13, "bold"),
+            text_color=MINT
+        )
+        self.admin_message.pack(pady=(2, 4))
+
+        self.admin_scroll = ctk.CTkScrollableFrame(
+            self,
+            fg_color="transparent"
+        )
+        self.admin_scroll.pack(
+            fill="both",
+            expand=True,
+            padx=45,
+            pady=(4, 20)
+        )
+
+        self.admin_search_var.trace_add(
+            "write",
+            lambda *_: self.render_admin_user_list()
+        )
+
+        self.render_admin_user_list()
+
+    def render_admin_user_list(self):
+        if (
+            getattr(self, "admin_scroll", None) is None
+            or not self.admin_scroll.winfo_exists()
+        ):
+            return
+
+        for child in self.admin_scroll.winfo_children():
+            child.destroy()
+
+        query = self.admin_search_var.get().strip().lower()
+        active_filter = self.admin_filter_selector.get()
+        self._saved_admin_search = query
+        self._saved_admin_filter = active_filter
+
+        # Count workouts per user
+        workout_counts = {}
+        for item in self.history:
+            uname = item.get("username")
+            workout_counts[uname] = workout_counts.get(uname, 0) + 1
+
+        matched = 0
+        for username in sorted(self.users.keys()):
+            user = self.users[username]
+            role = user.get("role", "user")
+            is_locked = user.get("locked", False)
+            must_change = user.get("must_change_password", False)
+
+            if query and query not in username.lower():
                 continue
 
+            if active_filter == "Active" and (is_locked or role == "admin"):
+                continue
+            elif active_filter == "Locked" and not is_locked:
+                continue
+            elif active_filter == "Reset Pending" and not must_change:
+                continue
+            elif active_filter == "Admins" and role != "admin":
+                continue
 
-            user_card = self.card(
-                scroll
-            )
+            matched += 1
 
+            user_card = self.card(self.admin_scroll)
             user_card.pack(
-
                 fill="x",
-
-                pady=8
+                pady=6
             )
-
 
             left = ctk.CTkFrame(
-
                 user_card,
-
                 fg_color="transparent"
             )
-
             left.pack(
-
                 side="left",
-
                 padx=20,
-
-                pady=18
+                pady=14
             )
 
+            name_row = ctk.CTkFrame(left, fg_color="transparent")
+            name_row.pack(anchor="w")
 
             ctk.CTkLabel(
-
-                left,
-
+                name_row,
                 text=username,
-
-                font=("Arial", 18, "bold"),
-
+                font=("Arial", 17, "bold"),
                 text_color=WHITE
+            ).pack(side="left")
 
-            ).pack(
-                anchor="w"
-            )
+            role_bg = "#183A2D" if role == "admin" else CARD_LIGHT
+            role_fg = MINT if role == "admin" else GRAY
+            ctk.CTkLabel(
+                name_row,
+                text=f"  {role.upper()}  ",
+                height=22,
+                corner_radius=6,
+                fg_color=role_bg,
+                text_color=role_fg,
+                font=("Arial", 10, "bold")
+            ).pack(side="left", padx=(10, 0))
 
+            if username == self.current_user:
+                ctk.CTkLabel(
+                    name_row,
+                    text="  YOU  ",
+                    height=22,
+                    corner_radius=6,
+                    fg_color="#29342F",
+                    text_color=SUCCESS,
+                    font=("Arial", 10, "bold")
+                ).pack(side="left", padx=(6, 0))
 
-            if user.get("locked", False):
-
-                status = "LOCKED"
-
+            if is_locked:
+                status_txt = "LOCKED"
                 status_color = RED
-
+            elif must_change:
+                status_txt = "PASSWORD RESET REQUIRED"
+                status_color = ORANGE
             else:
-
-                status = "ACTIVE"
-
+                status_txt = "ACTIVE"
                 status_color = SUCCESS
 
-
+            w_count = workout_counts.get(username, 0)
             ctk.CTkLabel(
-
                 left,
-
-                text=status,
-
-                font=("Arial", 11, "bold"),
-
+                text=f"{status_txt}  •  {w_count} workout(s) logged",
+                font=("Arial", 12, "bold"),
                 text_color=status_color
-
-            ).pack(
-                anchor="w"
-            )
-
+            ).pack(anchor="w", pady=(4, 0))
 
             buttons = ctk.CTkFrame(
-
                 user_card,
-
                 fg_color="transparent"
             )
-
             buttons.pack(
-
                 side="right",
-
-                padx=20,
-
-                pady=18
+                padx=18,
+                pady=14
             )
 
+            if is_locked:
+                ctk.CTkButton(
+                    buttons,
+                    text="UNLOCK",
+                    command=lambda u=username: self.unlock_user(u),
+                    width=92,
+                    height=36,
+                    corner_radius=8,
+                    fg_color=GREEN,
+                    hover_color=GREEN_HOVER,
+                    text_color=WHITE,
+                    font=("Arial", 11, "bold")
+                ).pack(side="left", padx=4)
 
-            ctk.CTkButton(
+            if username != self.current_user:
+                role_btn_text = "DEMOTE" if role == "admin" else "MAKE ADMIN"
+                ctk.CTkButton(
+                    buttons,
+                    text=role_btn_text,
+                    command=lambda u=username: self.toggle_user_role(u),
+                    width=108,
+                    height=36,
+                    corner_radius=8,
+                    fg_color=CARD_LIGHT,
+                    hover_color="#29342F",
+                    border_width=1,
+                    border_color=BORDER,
+                    text_color=WHITE,
+                    font=("Arial", 11, "bold")
+                ).pack(side="left", padx=4)
 
-                buttons,
+                ctk.CTkButton(
+                    buttons,
+                    text="RESET PW",
+                    command=lambda u=username: self.new_admin_password(u),
+                    width=96,
+                    height=36,
+                    corner_radius=8,
+                    fg_color=CARD_LIGHT,
+                    hover_color="#29342F",
+                    border_width=1,
+                    border_color=BORDER,
+                    text_color=MINT,
+                    font=("Arial", 11, "bold")
+                ).pack(side="left", padx=4)
 
-                text="UNLOCK",
+                is_confirming = (
+                    getattr(self, "delete_confirm_target", None) == username
+                )
+                ctk.CTkButton(
+                    buttons,
+                    text="CONFIRM?" if is_confirming else "DELETE",
+                    command=lambda u=username: self.delete_user_account(u),
+                    width=92,
+                    height=36,
+                    corner_radius=8,
+                    fg_color=RED if is_confirming else "#3D1F23",
+                    hover_color="#C95760" if is_confirming else "#542A30",
+                    text_color=BG if is_confirming else RED,
+                    font=("Arial", 11, "bold")
+                ).pack(side="left", padx=4)
 
-                command=lambda u=username:
-                    self.unlock_user(u),
+        if matched == 0:
+            ctk.CTkLabel(
+                self.admin_scroll,
+                text="No accounts match the current search or filter.",
+                font=("Arial", 14),
+                text_color=GRAY
+            ).pack(pady=40)
 
-                width=100,
-
-                fg_color=GREEN
-
-            ).pack(
-                side="left",
-                padx=5
-            )
-
-
-            ctk.CTkButton(
-
-                buttons,
-
-                text="NEW PASSWORD",
-
-                command=lambda u=username:
-                    self.new_admin_password(u),
-
-                width=140,
-
-                fg_color=CARD_LIGHT,
-
-                text_color=MINT
-
-            ).pack(
-                side="left",
-                padx=5
-            )
-
-
-    def unlock_user(
-        self,
-        username
-    ):
-
-        self.users[
-            username
-        ]["locked"] = False
-
-
-        self.users[
-            username
-        ]["attempts"] = 0
-
-        self.save_users()
-        self.admin_message.configure(
-
-            text=(
-                username
-                + " has been unlocked."
-            )
-        )
-
-    def new_admin_password(
-        self,
-        username
-    ):
-
+    def unlock_user(self, username):
         if username not in self.users:
             return
 
+        self.users[username]["locked"] = False
+        self.users[username]["attempts"] = 0
+        self.save_users()
+        self.log_admin_action("UNLOCK_ACCOUNT", username, "Cleared lockout counter")
+
+        self.render_admin_user_list()
+        self.admin_message.configure(
+            text=f"{username} has been unlocked.",
+            text_color=SUCCESS
+        )
+
+    def toggle_user_role(self, username):
+        if username not in self.users or username == self.current_user:
+            return
+
+        current_role = self.users[username].get("role", "user")
+        new_role = "user" if current_role == "admin" else "admin"
+        self.users[username]["role"] = new_role
+        self.save_users()
+        self.log_admin_action(
+            "ROLE_CHANGE",
+            username,
+            f"{current_role} -> {new_role}"
+        )
+
+        self.render_admin_user_list()
+        self.admin_message.configure(
+            text=f"Updated {username} role to {new_role.upper()}.",
+            text_color=MINT
+        )
+
+    def delete_user_account(self, username):
+        if username not in self.users or username == self.current_user:
+            return
+
+        if getattr(self, "delete_confirm_target", None) != username:
+            self.delete_confirm_target = username
+            self.render_admin_user_list()
+            self.admin_message.configure(
+                text=f"Click CONFIRM? next to {username} to permanently delete this account.",
+                text_color=ORANGE
+            )
+            return
+
+        self.delete_confirm_target = None
+        del self.users[username]
+        self.save_users()
+        self.log_admin_action("DELETE_ACCOUNT", username, "Account deleted by admin")
+
+        self.show_admin()
+        if (
+            getattr(self, "admin_message", None) is not None
+            and self.admin_message.winfo_exists()
+        ):
+            self.admin_message.configure(
+                text=f"Deleted account: {username}.",
+                text_color=RED
+            )
+
+    def new_admin_password(self, username):
+        if username not in self.users:
+            return
 
         alphabet = (
             string.ascii_letters
@@ -4830,7 +5081,6 @@ class RaiderTrainerApp(ctk.CTk):
             ):
                 break
 
-
         self.users[username]["password"] = (
             self.hash_password(new_password)
         )
@@ -4838,18 +5088,233 @@ class RaiderTrainerApp(ctk.CTk):
         self.users[username]["locked"] = False
         self.users[username]["must_change_password"] = True
         self.save_users()
+        self.log_admin_action(
+            "PASSWORD_RESET",
+            username,
+            "Issued temporary password & flagged must_change_password"
+        )
 
+        self.render_admin_user_list()
+        self.admin_message.configure(
+            text=f"New temporary password for {username}: {new_password}",
+            text_color=SUCCESS
+        )
 
-        self.show_admin()
+    def open_create_user_modal(self):
+        modal = ctk.CTkToplevel(self)
+        modal.title("Create Account (Admin)")
+        modal.geometry("460x470")
+        modal.resizable(False, False)
+        modal.configure(fg_color=BG)
+        modal.transient(self)
+        modal.grab_set()
 
-        if (
-            getattr(self, "admin_message", None) is not None
-            and self.admin_message.winfo_exists()
-        ):
-            self.admin_message.configure(
-                text=f"New password for {username}: {new_password}",
-                text_color=SUCCESS
+        ctk.CTkLabel(
+            modal,
+            text="PROVISION NEW ACCOUNT",
+            font=("Arial", 20, "bold"),
+            text_color=WHITE
+        ).pack(pady=(24, 6))
+
+        ctk.CTkLabel(
+            modal,
+            text="Username: 8 lowercase letters  •  Password: 12 chars (upper, lower, num, symbol)",
+            font=("Arial", 11),
+            text_color=GRAY,
+            wraplength=400,
+            justify="center"
+        ).pack(pady=(0, 16))
+
+        u_entry = ctk.CTkEntry(
+            modal,
+            placeholder_text="Username (8 lowercase letters)",
+            width=340,
+            height=42,
+            fg_color=CARD_LIGHT,
+            border_color=BORDER
+        )
+        u_entry.pack(pady=6)
+
+        p_entry = self.password_field(
+            modal,
+            placeholder="Password (12 chars)",
+            width=340,
+            height=42,
+            pady=6
+        )
+
+        role_row = ctk.CTkFrame(modal, fg_color="transparent")
+        role_row.pack(pady=8)
+
+        ctk.CTkLabel(
+            role_row,
+            text="Account Role:",
+            font=("Arial", 12, "bold"),
+            text_color=GRAY
+        ).pack(side="left", padx=(0, 10))
+
+        role_selector = ctk.CTkSegmentedButton(
+            role_row,
+            values=["user", "admin"],
+            width=160,
+            height=34,
+            fg_color=CARD_LIGHT,
+            selected_color=GREEN,
+            selected_hover_color=GREEN_HOVER,
+            unselected_color=CARD_LIGHT,
+            text_color=WHITE
+        )
+        role_selector.set("user")
+        role_selector.pack(side="left")
+
+        force_reset_var = ctk.BooleanVar(value=True)
+        force_cb = ctk.CTkCheckBox(
+            modal,
+            text="Require password change on first sign-in",
+            variable=force_reset_var,
+            fg_color=GREEN,
+            hover_color=GREEN_HOVER,
+            text_color=WHITE,
+            font=("Arial", 12)
+        )
+        force_cb.pack(pady=8)
+
+        modal_msg = ctk.CTkLabel(
+            modal,
+            text="",
+            font=("Arial", 12),
+            text_color=RED,
+            wraplength=380
+        )
+        modal_msg.pack(pady=6)
+
+        def submit_new_user():
+            uname = u_entry.get().strip()
+            pwd = p_entry.get()
+            selected_role = role_selector.get()
+
+            if not re.fullmatch(r"[a-z]{8}", uname):
+                modal_msg.configure(
+                    text="Username must be exactly 8 lowercase letters."
+                )
+                return
+
+            if uname in self.users:
+                modal_msg.configure(text="Username already exists.")
+                return
+
+            if not self.password_valid(pwd):
+                modal_msg.configure(
+                    text="Password must be 12 chars with upper, lower, number & symbol."
+                )
+                return
+
+            self.users[uname] = {
+                "password": self.hash_password(pwd),
+                "role": selected_role,
+                "locked": False,
+                "attempts": 0,
+                "must_change_password": bool(force_reset_var.get())
+            }
+            self.save_users()
+            self.log_admin_action(
+                "CREATE_ACCOUNT",
+                uname,
+                f"Role: {selected_role}, force_reset: {force_reset_var.get()}"
             )
+
+            modal.grab_release()
+            modal.destroy()
+            self.show_admin()
+            if (
+                getattr(self, "admin_message", None) is not None
+                and self.admin_message.winfo_exists()
+            ):
+                self.admin_message.configure(
+                    text=f"Created {selected_role} account: {uname}.",
+                    text_color=SUCCESS
+                )
+
+        self.button(
+            modal,
+            "CREATE ACCOUNT",
+            submit_new_user,
+            width=260,
+            color=GREEN
+        ).pack(pady=(10, 16))
+
+        u_entry.focus_set()
+
+    def open_audit_log_modal(self):
+        modal = ctk.CTkToplevel(self)
+        modal.title("Admin Security & Audit Log")
+        modal.geometry("760x520")
+        modal.configure(fg_color=BG)
+        modal.transient(self)
+        modal.grab_set()
+
+        header = ctk.CTkFrame(modal, fg_color="transparent")
+        header.pack(fill="x", padx=25, pady=(20, 10))
+
+        ctk.CTkLabel(
+            header,
+            text="ADMIN AUDIT LOG",
+            font=("Arial", 20, "bold"),
+            text_color=WHITE
+        ).pack(side="left")
+
+        ctk.CTkButton(
+            header,
+            text="Close",
+            command=lambda: (modal.grab_release(), modal.destroy()),
+            width=90,
+            height=34,
+            fg_color=CARD_LIGHT,
+            hover_color="#29342F",
+            text_color=MINT
+        ).pack(side="right")
+
+        scroll = ctk.CTkScrollableFrame(modal, fg_color="transparent")
+        scroll.pack(fill="both", expand=True, padx=25, pady=(0, 20))
+
+        entries = self.load_admin_audit()
+        if not entries:
+            ctk.CTkLabel(
+                scroll,
+                text="No administrative actions recorded yet.",
+                font=("Arial", 14),
+                text_color=GRAY
+            ).pack(pady=40)
+            return
+
+        for entry in reversed(entries):
+            row = self.card(scroll)
+            row.pack(fill="x", pady=4)
+
+            top_line = ctk.CTkFrame(row, fg_color="transparent")
+            top_line.pack(fill="x", padx=16, pady=(10, 2))
+
+            ctk.CTkLabel(
+                top_line,
+                text=f"{entry.get('action', 'ACTION')}  →  {entry.get('target', '')}",
+                font=("Arial", 13, "bold"),
+                text_color=MINT
+            ).pack(side="left")
+
+            ctk.CTkLabel(
+                top_line,
+                text=f"{entry.get('timestamp', '')}  •  by {entry.get('admin', 'system')}",
+                font=("Arial", 11),
+                text_color=GRAY
+            ).pack(side="right")
+
+            if entry.get("details"):
+                ctk.CTkLabel(
+                    row,
+                    text=entry["details"],
+                    font=("Arial", 12),
+                    text_color=WHITE
+                ).pack(anchor="w", padx=16, pady=(0, 10))
 
 
     # =====================================================
