@@ -170,6 +170,9 @@ class RaiderTrainerApp(ctk.CTk):
         )
 
         return {
+            "session_id": str(
+                record.get("session_id", secrets.token_hex(8))
+            ),
             "username": str(record.get("username", "unknown")),
             "date": str(
                 record.get("date", datetime.now().strftime("%m/%d/%Y"))
@@ -378,10 +381,11 @@ class RaiderTrainerApp(ctk.CTk):
             return
 
         payload = {
-            "backup_version": 1,
+            "backup_version": 2,
             "exported_at": datetime.now().isoformat(timespec="seconds"),
             "users": self.users,
-            "workout_history": self.history
+            "workout_history": self.history,
+            "routines": self.routines
         }
 
         try:
@@ -447,6 +451,11 @@ class RaiderTrainerApp(ctk.CTk):
                     self.exercise_file,
                     backup_dir / f"exercise_{snap_tag}.json"
                 )
+            if self.routines_file.exists():
+                shutil.copy2(
+                    self.routines_file,
+                    backup_dir / f"routines_{snap_tag}.json"
+                )
 
             restored_users = {
                 uname: self.normalize_user_record(rec)
@@ -463,10 +472,21 @@ class RaiderTrainerApp(ctk.CTk):
             self.save_users()
             self.save_exercise_history()
 
+            if isinstance(payload.get("routines"), list):
+                self.routines = [
+                    self.normalize_routine_record(rec)
+                    for rec in payload["routines"]
+                ]
+                self.save_routines()
+
             self.log_admin_action(
                 "BACKUP_RESTORE",
                 "system",
-                f"Restored {len(self.users)} user(s) from {Path(open_path).name}"
+                (
+                    f"Restored {len(self.users)} user(s), "
+                    f"{len(self.history)} workout(s), and "
+                    f"{len(self.routines)} routine(s) from {Path(open_path).name}"
+                )
             )
 
             self.show_admin()
@@ -476,8 +496,9 @@ class RaiderTrainerApp(ctk.CTk):
             ):
                 self.admin_message.configure(
                     text=(
-                        f"Restored {len(self.users)} user(s) and "
-                        f"{len(self.history)} workout record(s)."
+                        f"Restored {len(self.users)} user(s), "
+                        f"{len(self.history)} workout(s), and "
+                        f"{len(self.routines)} routine(s)."
                     ),
                     text_color=SUCCESS
                 )
@@ -975,7 +996,12 @@ class RaiderTrainerApp(ctk.CTk):
 
         self.scanner_window = None
 
-        if cancelled and self.detected_weight is None:
+        if (
+            cancelled
+            and getattr(self, "detected_weight", None) is None
+            and getattr(self, "setup_message", None) is not None
+            and self.setup_message.winfo_exists()
+        ):
             self.setup_message.configure(
                 text="Weight scan cancelled.",
                 text_color=GRAY
@@ -1686,7 +1712,10 @@ class RaiderTrainerApp(ctk.CTk):
             size=image.size
         )
 
-        if self.camera_label is None:
+        if (
+            self.camera_label is None
+            or not self.camera_label.winfo_exists()
+        ):
             return
 
         self.camera_label.configure(image=photo, text="")
@@ -1897,9 +1926,11 @@ class RaiderTrainerApp(ctk.CTk):
                 "form_feedback": feedback_label
             })
 
-        # Find or create the record for this active workout
-        if not self.workout.get("history_id"):
+        # Find or create the record for this active workout using a stable session_id
+        if not self.workout.get("session_id"):
+            session_id = secrets.token_hex(8)
             record = {
+                "session_id": session_id,
                 "username": self.current_user,
                 "date": datetime.now().strftime("%m/%d/%Y"),
                 "exercise": self.workout["exercise"],
@@ -1915,13 +1946,12 @@ class RaiderTrainerApp(ctk.CTk):
             }
 
             self.history.append(record)
-            self.workout["history_id"] = id(record)
+            self.workout["session_id"] = session_id
 
-        # Locate the same record again
         record = next(
             (
                 item for item in self.history
-                if id(item) == self.workout["history_id"]
+                if item.get("session_id") == self.workout.get("session_id")
             ),
             None
         )
@@ -3314,9 +3344,9 @@ class RaiderTrainerApp(ctk.CTk):
         )
         subtitle_text = (
             "An administrator reset your password. Enter your temporary\n"
-            "password and choose a new personal password to continue."
+            "password and choose a new 12-character password to continue."
             if forced
-            else "Enter your current password and choose a new password."
+            else "Enter your current password and choose a new 12-character password."
         )
 
         ctk.CTkLabel(
@@ -3345,7 +3375,7 @@ class RaiderTrainerApp(ctk.CTk):
 
         self.new_pw_entry = self.password_field(
             card,
-            placeholder="New Password (8+ chars, upper, lower, number, symbol)",
+            placeholder="New Password (12 chars: upper, lower, number, symbol)",
             width=360,
             height=44,
             pady=8,
@@ -3428,16 +3458,10 @@ class RaiderTrainerApp(ctk.CTk):
             )
             return
 
-        if (
-            len(new_pw) < 8
-            or not any(c.islower() for c in new_pw)
-            or not any(c.isupper() for c in new_pw)
-            or not any(c.isdigit() for c in new_pw)
-            or not any(not c.isalnum() for c in new_pw)
-        ):
+        if not self.password_valid(new_pw):
             self.change_pw_message.configure(
                 text=(
-                    "Password must be at least 8 characters with uppercase, "
+                    "Password must be exactly 12 characters with uppercase, "
                     "lowercase, a number, and a special symbol."
                 ),
                 text_color=RED
@@ -4184,6 +4208,10 @@ class RaiderTrainerApp(ctk.CTk):
         if isinstance(preset, dict) and preset.get("name"):
             self.preset_name_entry.insert(0, preset["name"])
         self.preset_name_entry.pack(side="left", padx=(0, 6))
+        self.preset_name_entry.bind(
+            "<Return>",
+            lambda _event: self.save_routine_preset(exercise)
+        )
 
         save_preset_btn = ctk.CTkButton(
             preset_row,
@@ -5271,6 +5299,13 @@ class RaiderTrainerApp(ctk.CTk):
         controls_row.pack()
 
         def render_timer():
+            if (
+                not timer_label.winfo_exists()
+                or not subtitle_label.winfo_exists()
+                or not progress_bar.winfo_exists()
+            ):
+                return
+
             rem = timer_state["remaining"]
             tot = max(1, timer_state["total"])
             timer_label.configure(text=str(rem))
@@ -5390,7 +5425,7 @@ class RaiderTrainerApp(ctk.CTk):
         record = next(
             (
                 item for item in self.history
-                if id(item) == self.workout.get("history_id")
+                if item.get("session_id") == self.workout.get("session_id")
             ),
             None
         )
@@ -7186,7 +7221,24 @@ class RaiderTrainerApp(ctk.CTk):
         self.delete_confirm_target = None
         del self.users[username]
         self.save_users()
-        self.log_admin_action("DELETE_ACCOUNT", username, "Account deleted by admin")
+
+        self.routines = [
+            r for r in self.routines
+            if r.get("username") != username
+        ]
+        self.save_routines()
+
+        self.history = [
+            w for w in self.history
+            if w.get("username") != username
+        ]
+        self.save_exercise_history()
+
+        self.log_admin_action(
+            "DELETE_ACCOUNT",
+            username,
+            "Account, routines, and workout history deleted by admin"
+        )
 
         self.show_admin()
         if (
@@ -7194,7 +7246,7 @@ class RaiderTrainerApp(ctk.CTk):
             and self.admin_message.winfo_exists()
         ):
             self.admin_message.configure(
-                text=f"Deleted account: {username}.",
+                text=f"Deleted account and associated data: {username}.",
                 text_color=RED
             )
 
