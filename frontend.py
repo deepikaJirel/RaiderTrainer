@@ -3612,6 +3612,23 @@ class RaiderTrainerApp(ctk.CTk):
             side="right"
         )
 
+        trends_header_btn = ctk.CTkButton(
+            right_header,
+            text="Progress & Trends",
+            command=self.show_progress_trends,
+            width=160,
+            height=42,
+            corner_radius=10,
+            fg_color=GREEN,
+            hover_color=GREEN_HOVER,
+            text_color=WHITE,
+            font=("Arial", 13, "bold")
+        )
+
+        trends_header_btn.pack(
+            side="left",
+            padx=(0, 10)
+        )
 
         routines_header_btn = ctk.CTkButton(
             right_header,
@@ -5387,6 +5404,586 @@ class RaiderTrainerApp(ctk.CTk):
 
         self.show_workout_completed()
 
+    # =====================================================
+    # PROGRESS & TRENDS CHARTS
+    # =====================================================
+
+    def show_progress_trends(self):
+        self.clear_screen()
+
+        self.top_bar(
+            "Progress & Trends",
+            self.show_dashboard
+        )
+
+        # Filter & Metric Controls Bar
+        controls = ctk.CTkFrame(
+            self,
+            fg_color="transparent"
+        )
+        controls.pack(
+            fill="x",
+            padx=50,
+            pady=(6, 10)
+        )
+
+        ctk.CTkLabel(
+            controls,
+            text="Exercise:",
+            font=("Arial", 12, "bold"),
+            text_color=GRAY
+        ).pack(side="left", padx=(0, 8))
+
+        self.trends_exercise_menu = ctk.CTkOptionMenu(
+            controls,
+            values=[
+                "All Exercises",
+                "Bicep Curl",
+                "Shoulder Press",
+                "Lateral Raise"
+            ],
+            command=lambda _: self.render_progress_chart(),
+            width=165,
+            height=38,
+            corner_radius=8,
+            fg_color=CARD_LIGHT,
+            button_color=GREEN,
+            button_hover_color=GREEN_HOVER,
+            dropdown_fg_color=CARD,
+            dropdown_hover_color=CARD_LIGHT,
+            text_color=WHITE,
+            font=("Arial", 12, "bold")
+        )
+        self.trends_exercise_menu.set("All Exercises")
+        self.trends_exercise_menu.pack(side="left", padx=(0, 18))
+
+        ctk.CTkLabel(
+            controls,
+            text="Chart Metric:",
+            font=("Arial", 12, "bold"),
+            text_color=GRAY
+        ).pack(side="left", padx=(0, 8))
+
+        self.trends_metric_selector = ctk.CTkSegmentedButton(
+            controls,
+            values=[
+                "Form Score (%)",
+                "Session Volume (lb)",
+                "Rep Breakdown"
+            ],
+            command=lambda _: self.render_progress_chart(),
+            height=38,
+            fg_color=CARD_LIGHT,
+            selected_color=GREEN,
+            selected_hover_color=GREEN_HOVER,
+            unselected_color=CARD_LIGHT,
+            unselected_hover_color="#29342F",
+            text_color=WHITE,
+            font=("Arial", 12, "bold")
+        )
+        self.trends_metric_selector.set("Form Score (%)")
+        self.trends_metric_selector.pack(side="left")
+
+        # Summary KPI Strip for Selected Exercise
+        self.trends_summary_row = ctk.CTkFrame(
+            self,
+            fg_color="transparent"
+        )
+        self.trends_summary_row.pack(
+            fill="x",
+            padx=50,
+            pady=(0, 12)
+        )
+
+        # Chart Card
+        chart_card = self.card(self)
+        chart_card.pack(
+            fill="both",
+            expand=True,
+            padx=50,
+            pady=(0, 26)
+        )
+
+        chart_header = ctk.CTkFrame(
+            chart_card,
+            fg_color="transparent"
+        )
+        chart_header.pack(
+            fill="x",
+            padx=24,
+            pady=(16, 4)
+        )
+
+        self.trends_chart_title = ctk.CTkLabel(
+            chart_header,
+            text="FORM SCORE PROGRESSION",
+            font=("Arial", 15, "bold"),
+            text_color=WHITE
+        )
+        self.trends_chart_title.pack(side="left")
+
+        self.trends_hover_label = ctk.CTkLabel(
+            chart_header,
+            text="Hover over any point or bar to inspect session details.",
+            font=("Arial", 12, "bold"),
+            text_color=MINT
+        )
+        self.trends_hover_label.pack(side="right")
+
+        self.trends_canvas = ctk.CTkCanvas(
+            chart_card,
+            bg=CARD,
+            highlightthickness=0
+        )
+        self.trends_canvas.pack(
+            fill="both",
+            expand=True,
+            padx=20,
+            pady=(4, 18)
+        )
+
+        self.trends_canvas.bind(
+            "<Configure>",
+            lambda _event: self.render_progress_chart()
+        )
+
+        self.after(30, self.render_progress_chart)
+
+    def render_progress_chart(self):
+        if (
+            getattr(self, "trends_canvas", None) is None
+            or not self.trends_canvas.winfo_exists()
+        ):
+            return
+
+        exercise_filter = (
+            self.trends_exercise_menu.get()
+            if getattr(self, "trends_exercise_menu", None) is not None
+            else "All Exercises"
+        )
+        metric_mode = (
+            self.trends_metric_selector.get()
+            if getattr(self, "trends_metric_selector", None) is not None
+            else "Form Score (%)"
+        )
+
+        records = [
+            w for w in self.history
+            if w.get("username") == self.current_user
+            and (
+                exercise_filter == "All Exercises"
+                or w.get("exercise") == exercise_filter
+            )
+        ]
+
+        # Build normalized session series (chronological order, up to last 20 sessions)
+        series = []
+        for idx, w in enumerate(records[-20:], start=1):
+            c = int(w.get("correct", 0))
+            i = int(w.get("intermediate", 0))
+            wr = int(w.get("wrong", 0))
+            tot = c + i + wr
+
+            score = (
+                round(((c + 0.5 * i) / tot) * 100, 1)
+                if tot > 0
+                else 0.0
+            )
+
+            parts = str(w.get("weight", "0 lb")).split()
+            try:
+                raw_wt = float(parts[0])
+            except (ValueError, IndexError):
+                raw_wt = 0.0
+            unit = parts[1].lower() if len(parts) > 1 else "lb"
+            wt_lb = raw_wt * 2.20462 if unit == "kg" else raw_wt
+            vol_lb = round(wt_lb * tot, 1)
+
+            series.append({
+                "index": idx,
+                "date": str(w.get("date", "")),
+                "exercise": str(w.get("exercise", "")),
+                "weight": str(w.get("weight", "0 lb")),
+                "correct": c,
+                "intermediate": i,
+                "wrong": wr,
+                "total_reps": tot,
+                "score": score,
+                "volume_lb": vol_lb
+            })
+
+        # Update top KPI summary cards
+        for child in self.trends_summary_row.winfo_children():
+            child.destroy()
+
+        if series:
+            avg_score = round(
+                sum(s["score"] for s in series) / len(series),
+                1
+            )
+            total_vol = round(sum(s["volume_lb"] for s in series))
+            total_logged_reps = sum(s["total_reps"] for s in series)
+            delta_score = (
+                round(series[-1]["score"] - series[0]["score"], 1)
+                if len(series) >= 2
+                else 0.0
+            )
+            delta_prefix = "+" if delta_score > 0 else ""
+            delta_color = (
+                SUCCESS if delta_score > 0
+                else (RED if delta_score < 0 else GRAY)
+            )
+        else:
+            avg_score = 0
+            total_vol = 0
+            total_logged_reps = 0
+            delta_score = 0.0
+            delta_prefix = ""
+            delta_color = GRAY
+
+        summary_items = [
+            (
+                "SESSIONS ANALYZED",
+                str(len(series)),
+                exercise_filter,
+                WHITE
+            ),
+            (
+                "AVG FORM SCORE",
+                f"{avg_score}%" if series else "--",
+                f"Trend: {delta_prefix}{delta_score}%" if len(series) >= 2 else "Need 2+ sessions for trend",
+                delta_color if len(series) >= 2 else MINT
+            ),
+            (
+                "CUMULATIVE VOLUME",
+                f"{total_vol:,} lb" if series else "--",
+                f"{total_logged_reps} total reps",
+                SUCCESS
+            )
+        ]
+
+        for idx, (s_title, s_val, s_sub, s_color) in enumerate(summary_items):
+            s_card = self.card(self.trends_summary_row)
+            s_card.pack(
+                side="left",
+                fill="x",
+                expand=True,
+                padx=(0 if idx == 0 else 8, 0 if idx == 2 else 8)
+            )
+            ctk.CTkLabel(
+                s_card,
+                text=s_title,
+                font=("Arial", 10, "bold"),
+                text_color=GRAY
+            ).pack(anchor="w", padx=18, pady=(10, 2))
+            ctk.CTkLabel(
+                s_card,
+                text=s_val,
+                font=("Arial", 22, "bold"),
+                text_color=s_color
+            ).pack(anchor="w", padx=18)
+            ctk.CTkLabel(
+                s_card,
+                text=s_sub,
+                font=("Arial", 11),
+                text_color=GRAY
+            ).pack(anchor="w", padx=18, pady=(1, 10))
+
+        # Render Chart on CTkCanvas
+        canvas = self.trends_canvas
+        canvas.delete("all")
+        self.update_idletasks()
+
+        w_px = max(400, canvas.winfo_width())
+        h_px = max(260, canvas.winfo_height())
+
+        if not series:
+            self.trends_chart_title.configure(
+                text=f"{metric_mode.upper()}  •  NO DATA"
+            )
+            canvas.create_text(
+                w_px // 2,
+                h_px // 2,
+                text=(
+                    f"No workouts logged for {exercise_filter} yet.\n"
+                    "Complete a workout to visualize your progress trends!"
+                ),
+                fill=GRAY,
+                font=("Arial", 14, "bold"),
+                justify="center"
+            )
+            return
+
+        pad_left = 68
+        pad_right = 34
+        pad_top = 28
+        pad_bottom = 48
+        plot_w = max(100, w_px - pad_left - pad_right)
+        plot_h = max(100, h_px - pad_top - pad_bottom)
+
+        # Determine Y-axis scale and title
+        if metric_mode == "Form Score (%)":
+            self.trends_chart_title.configure(
+                text=f"FORM SCORE TREND (%)  •  {exercise_filter.upper()}"
+            )
+            y_max = 100.0
+            y_ticks = [0, 25, 50, 75, 100]
+            y_suffix = "%"
+        elif metric_mode == "Session Volume (lb)":
+            self.trends_chart_title.configure(
+                text=f"SESSION VOLUME (LB)  •  {exercise_filter.upper()}"
+            )
+            raw_max = max((s["volume_lb"] for s in series), default=10.0)
+            y_max = max(10.0, math.ceil(raw_max * 1.15 / 10.0) * 10.0)
+            step = y_max / 4.0
+            y_ticks = [round(step * k) for k in range(5)]
+            y_suffix = ""
+        else:
+            self.trends_chart_title.configure(
+                text=f"REP QUALITY BREAKDOWN  •  {exercise_filter.upper()}"
+            )
+            raw_max = max((s["total_reps"] for s in series), default=5)
+            y_max = max(5.0, float(math.ceil(raw_max * 1.15)))
+            step = y_max / 4.0
+            y_ticks = [round(step * k) for k in range(5)]
+            y_suffix = ""
+
+        # Draw Horizontal Gridlines & Y-Axis Labels
+        for tick_val in y_ticks:
+            ratio = tick_val / y_max if y_max > 0 else 0
+            y_pos = pad_top + plot_h - (ratio * plot_h)
+
+            canvas.create_line(
+                pad_left,
+                y_pos,
+                pad_left + plot_w,
+                y_pos,
+                fill=BORDER,
+                dash=(3, 3)
+            )
+            canvas.create_text(
+                pad_left - 10,
+                y_pos,
+                text=f"{int(tick_val)}{y_suffix}",
+                fill=GRAY,
+                font=("Arial", 10, "bold"),
+                anchor="e"
+            )
+
+        # Draw Axes
+        canvas.create_line(
+            pad_left,
+            pad_top,
+            pad_left,
+            pad_top + plot_h,
+            fill="#3B4D45",
+            width=2
+        )
+        canvas.create_line(
+            pad_left,
+            pad_top + plot_h,
+            pad_left + plot_w,
+            pad_top + plot_h,
+            fill="#3B4D45",
+            width=2
+        )
+
+        n = len(series)
+
+        def get_x(i_idx):
+            if n == 1:
+                return pad_left + plot_w / 2.0
+            return pad_left + (i_idx / (n - 1)) * plot_w
+
+        def bind_hover(tag_name, info_text):
+            canvas.tag_bind(
+                tag_name,
+                "<Enter>",
+                lambda _e, msg=info_text: self.trends_hover_label.configure(
+                    text=msg,
+                    text_color=SUCCESS
+                )
+            )
+            canvas.tag_bind(
+                tag_name,
+                "<Leave>",
+                lambda _e: self.trends_hover_label.configure(
+                    text="Hover over any point or bar to inspect session details.",
+                    text_color=MINT
+                )
+            )
+
+        # Mode A: Stacked Bar Chart for Rep Breakdown
+        if metric_mode == "Rep Breakdown":
+            slot_w = plot_w / max(1, n)
+            bar_w = max(14, min(46, slot_w * 0.56))
+
+            # Legend at top right of plot
+            legend_items = [
+                ("Correct", SUCCESS),
+                ("Intermediate", ORANGE),
+                ("Wrong", RED)
+            ]
+            lx = pad_left + plot_w - 255
+            for lbl, col in legend_items:
+                canvas.create_rectangle(
+                    lx,
+                    pad_top - 18,
+                    lx + 12,
+                    pad_top - 6,
+                    fill=col,
+                    outline=""
+                )
+                canvas.create_text(
+                    lx + 18,
+                    pad_top - 12,
+                    text=lbl,
+                    fill=WHITE,
+                    font=("Arial", 10, "bold"),
+                    anchor="w"
+                )
+                lx += 88
+
+            for idx, s in enumerate(series):
+                cx = pad_left + (idx + 0.5) * slot_w
+                x1 = cx - bar_w / 2.0
+                x2 = cx + bar_w / 2.0
+                y_cursor = pad_top + plot_h
+                tag = f"bar_{idx}"
+
+                segments = [
+                    (s["correct"], SUCCESS),
+                    (s["intermediate"], ORANGE),
+                    (s["wrong"], RED)
+                ]
+                for count_val, seg_color in segments:
+                    if count_val <= 0:
+                        continue
+                    seg_h = (count_val / y_max) * plot_h
+                    canvas.create_rectangle(
+                        x1,
+                        y_cursor - seg_h,
+                        x2,
+                        y_cursor,
+                        fill=seg_color,
+                        outline=BG,
+                        width=1,
+                        tags=(tag,)
+                    )
+                    y_cursor -= seg_h
+
+                # Invisible full-column hit target so hovering anywhere on the bar triggers tooltip
+                canvas.create_rectangle(
+                    x1,
+                    pad_top,
+                    x2,
+                    pad_top + plot_h,
+                    fill="",
+                    outline="",
+                    tags=(tag,)
+                )
+
+                short_date = s["date"][:5] if len(s["date"]) >= 5 else f"#{s['index']}"
+                canvas.create_text(
+                    cx,
+                    pad_top + plot_h + 18,
+                    text=short_date,
+                    fill=GRAY,
+                    font=("Arial", 10)
+                )
+
+                hover_txt = (
+                    f"{s['date']} • {s['exercise']} ({s['weight']}): "
+                    f"{s['correct']} Correct, {s['intermediate']} Mid, {s['wrong']} Wrong "
+                    f"({s['score']}%)"
+                )
+                bind_hover(tag, hover_txt)
+
+        # Mode B: Line + Area Trend Chart for Form Score or Session Volume
+        else:
+            coords = []
+            for idx, s in enumerate(series):
+                val = (
+                    s["score"]
+                    if metric_mode == "Form Score (%)"
+                    else s["volume_lb"]
+                )
+                x_pos = get_x(idx)
+                y_pos = pad_top + plot_h - ((val / y_max) * plot_h)
+                coords.append((x_pos, y_pos, s, val))
+
+            # Shaded area under curve
+            if len(coords) >= 2:
+                poly_pts = [pad_left, pad_top + plot_h]
+                for x_p, y_p, _, _ in coords:
+                    poly_pts.extend([x_p, y_p])
+                poly_pts.extend([coords[-1][0], pad_top + plot_h])
+                canvas.create_polygon(
+                    poly_pts,
+                    fill="#162922",
+                    outline=""
+                )
+
+                line_pts = []
+                for x_p, y_p, _, _ in coords:
+                    line_pts.extend([x_p, y_p])
+                canvas.create_line(
+                    line_pts,
+                    fill=SUCCESS,
+                    width=3,
+                    smooth=False
+                )
+
+            # Data point markers + X-axis date labels + Hover targets
+            label_step = max(1, n // 8)
+            for idx, (x_p, y_p, s, val) in enumerate(coords):
+                tag = f"pt_{idx}"
+
+                canvas.create_oval(
+                    x_p - 6,
+                    y_p - 6,
+                    x_p + 6,
+                    y_p + 6,
+                    fill=MINT,
+                    outline=BG,
+                    width=2,
+                    tags=(tag,)
+                )
+                # Larger transparent hit circle for easy hovering
+                canvas.create_oval(
+                    x_p - 14,
+                    y_p - 14,
+                    x_p + 14,
+                    y_p + 14,
+                    fill="",
+                    outline="",
+                    tags=(tag,)
+                )
+
+                if idx % label_step == 0 or idx == n - 1:
+                    short_date = (
+                        s["date"][:5]
+                        if len(s["date"]) >= 5
+                        else f"#{s['index']}"
+                    )
+                    canvas.create_text(
+                        x_p,
+                        pad_top + plot_h + 18,
+                        text=short_date,
+                        fill=GRAY,
+                        font=("Arial", 10)
+                    )
+
+                metric_str = (
+                    f"{val}% Form Score"
+                    if metric_mode == "Form Score (%)"
+                    else f"{val} lb Volume"
+                )
+                hover_txt = (
+                    f"{s['date']} • {s['exercise']} ({s['weight']}): "
+                    f"{metric_str} ({s['total_reps']} reps)"
+                )
+                bind_hover(tag, hover_txt)
 
     # =====================================================
     # SAVED ROUTINES / PRESETS
