@@ -14,6 +14,9 @@ import re
 import hashlib
 import hmac
 import secrets
+import shutil
+from tkinter import filedialog
+
 
 # =========================================================
 # RAIDERTRAINER COLORS
@@ -98,6 +101,69 @@ class RaiderTrainerApp(ctk.CTk):
     # GENERAL FUNCTIONS
     # =====================================================
 
+    def normalize_user_record(self, record):
+        if not isinstance(record, dict):
+            record = {}
+        return {
+            "password": str(record.get("password", "")),
+            "role": str(record.get("role", "user")),
+            "locked": bool(record.get("locked", False)),
+            "attempts": int(record.get("attempts", 0)),
+            "must_change_password": bool(
+                record.get("must_change_password", False)
+            )
+        }
+
+    def normalize_workout_record(self, record):
+        if not isinstance(record, dict):
+            record = {}
+
+        correct = int(record.get("correct", 0))
+        intermediate = int(record.get("intermediate", 0))
+        wrong = int(record.get("wrong", 0))
+        sets = max(1, int(record.get("sets", 1)))
+        reps = max(1, int(record.get("reps", 1)))
+        rest = max(1, int(record.get("rest", 30)))
+        sets_skipped = max(0, int(record.get("sets_skipped", 0)))
+        ended_early = bool(record.get("ended_early", False))
+        total_done = correct + intermediate + wrong
+
+        if "completed" in record:
+            completed = bool(record["completed"])
+        else:
+            completed = (
+                not ended_early
+                and sets_skipped == 0
+                and total_done >= (sets * reps)
+            )
+
+        raw_feedback = record.get("rep_feedback", [])
+        rep_feedback = (
+            raw_feedback if isinstance(raw_feedback, list) else []
+        )
+
+        return {
+            "username": str(record.get("username", "unknown")),
+            "date": str(
+                record.get("date", datetime.now().strftime("%m/%d/%Y"))
+            ),
+            "exercise": str(record.get("exercise", "Bicep Curl")),
+            "weight": str(record.get("weight", "0 lb")),
+            "reps": reps,
+            "sets": sets,
+            "rest": rest,
+            "correct": correct,
+            "intermediate": intermediate,
+            "wrong": wrong,
+            "completed": completed,
+            "ended_early": ended_early,
+            "sets_skipped": sets_skipped,
+            "duration_seconds": max(
+                1, int(record.get("duration_seconds", 1))
+            ),
+            "rep_feedback": rep_feedback
+        }
+
     def load_users(self):
         self.users_file.parent.mkdir(
             parents=True,
@@ -113,8 +179,20 @@ class RaiderTrainerApp(ctk.CTk):
         try:
             with open(self.users_file, "r", encoding="utf-8") as file:
                 data = json.load(file)
-            return data if isinstance(data, dict) else {}
-        except (json.JSONDecodeError, OSError):
+            if not isinstance(data, dict):
+                raise ValueError("Invalid users schema")
+
+            normalized = {
+                username: self.normalize_user_record(record)
+                for username, record in data.items()
+                if isinstance(username, str) and username.strip()
+            }
+            if normalized != data:
+                with open(self.users_file, "w", encoding="utf-8") as file:
+                    json.dump(normalized, file, indent=4)
+            return normalized
+
+        except (json.JSONDecodeError, OSError, ValueError):
             with open(self.users_file, "w", encoding="utf-8") as file:
                 json.dump({}, file, indent=4)
             return {}
@@ -155,25 +233,120 @@ class RaiderTrainerApp(ctk.CTk):
             provided_password
         )
 
-    def load_history(self):
-        if self.history_file.exists():
-            try:
-                with open(
-                    self.history_file,
-                    "r",
-                    encoding="utf-8"
-                ) as file:
-                    return json.load(file)
-            except (OSError, json.JSONDecodeError):
-                return {}
+    def backup_app_data(self):
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        default_name = f"raidertrainer_backup_{timestamp}.json"
 
-        return {}
-
-    def save_history(self):
-        self.history_file.parent.mkdir(
-            parents=True,
-            exist_ok=True
+        save_path = filedialog.asksaveasfilename(
+            title="Export RaiderTrainer Data Backup",
+            defaultextension=".json",
+            initialfile=default_name,
+            filetypes=[("JSON Backup Files", "*.json")]
         )
+        if not save_path:
+            return
+
+        payload = {
+            "backup_version": 1,
+            "exported_at": datetime.now().isoformat(timespec="seconds"),
+            "users": self.users,
+            "workout_history": self.history
+        }
+
+        try:
+            with open(save_path, "w", encoding="utf-8") as file:
+                json.dump(payload, file, indent=4)
+
+            if (
+                getattr(self, "admin_message", None) is not None
+                and self.admin_message.winfo_exists()
+            ):
+                self.admin_message.configure(
+                    text=f"Backup exported to {Path(save_path).name}.",
+                    text_color=SUCCESS
+                )
+        except OSError as error:
+            if (
+                getattr(self, "admin_message", None) is not None
+                and self.admin_message.winfo_exists()
+            ):
+                self.admin_message.configure(
+                    text=f"Backup failed: {error}",
+                    text_color=RED
+                )
+
+    def restore_app_data(self):
+        open_path = filedialog.askopenfilename(
+            title="Select RaiderTrainer Backup JSON",
+            filetypes=[("JSON Backup Files", "*.json")]
+        )
+        if not open_path:
+            return
+
+        try:
+            with open(open_path, "r", encoding="utf-8") as file:
+                payload = json.load(file)
+
+            if (
+                not isinstance(payload, dict)
+                or "users" not in payload
+                or "workout_history" not in payload
+                or not isinstance(payload["users"], dict)
+                or not isinstance(payload["workout_history"], list)
+            ):
+                raise ValueError("Selected file is not a valid RaiderTrainer backup.")
+
+            # Save safety snapshot of current files before overwriting
+            backup_dir = self.data_dir / "pre_restore_snapshots"
+            backup_dir.mkdir(parents=True, exist_ok=True)
+            snap_tag = datetime.now().strftime("%Y%m%d_%H%M%S")
+            if self.users_file.exists():
+                shutil.copy2(
+                    self.users_file,
+                    backup_dir / f"users_{snap_tag}.json"
+                )
+            if self.exercise_file.exists():
+                shutil.copy2(
+                    self.exercise_file,
+                    backup_dir / f"exercise_{snap_tag}.json"
+                )
+
+            restored_users = {
+                uname: self.normalize_user_record(rec)
+                for uname, rec in payload["users"].items()
+                if isinstance(uname, str) and uname.strip()
+            }
+            restored_history = [
+                self.normalize_workout_record(rec)
+                for rec in payload["workout_history"]
+            ]
+
+            self.users = restored_users
+            self.history = restored_history
+            self.save_users()
+            self.save_exercise_history()
+
+            self.show_admin()
+            if (
+                getattr(self, "admin_message", None) is not None
+                and self.admin_message.winfo_exists()
+            ):
+                self.admin_message.configure(
+                    text=(
+                        f"Restored {len(self.users)} user(s) and "
+                        f"{len(self.history)} workout record(s)."
+                    ),
+                    text_color=SUCCESS
+                )
+        except Exception as error:
+            if (
+                getattr(self, "admin_message", None) is not None
+                and self.admin_message.winfo_exists()
+            ):
+                self.admin_message.configure(
+                    text=f"Restore failed: {error}",
+                    text_color=RED
+                )
 
         with open(
             self.history_file,
@@ -1049,26 +1222,27 @@ class RaiderTrainerApp(ctk.CTk):
             with open(self.exercise_file, "r", encoding="utf-8") as file:
                 data = json.load(file)
 
-            history = data.get("workout_history", [])
-            return history if isinstance(history, list) else []
+            raw_history = data.get("workout_history", [])
+            if not isinstance(raw_history, list):
+                raise ValueError("Invalid workout_history schema")
 
-        except (json.JSONDecodeError, OSError):
+            normalized = [
+                self.normalize_workout_record(item)
+                for item in raw_history
+            ]
+            if normalized != raw_history:
+                with open(self.exercise_file, "w", encoding="utf-8") as file:
+                    json.dump(
+                        {"workout_history": normalized},
+                        file,
+                        indent=4
+                    )
+            return normalized
+
+        except (json.JSONDecodeError, OSError, ValueError):
             with open(self.exercise_file, "w", encoding="utf-8") as file:
                 json.dump({"workout_history": []}, file, indent=4)
             return []
-
-    def save_exercise_history(self):
-        self.exercise_file.parent.mkdir(
-            parents=True,
-            exist_ok=True
-        )
-
-        with open(self.exercise_file, "w", encoding="utf-8") as file:
-            json.dump(
-                {"workout_history": self.history},
-                file,
-                indent=4
-            )
 
     def save_current_rep(self):
     # Find the record for this active workout
@@ -4132,184 +4306,7 @@ class RaiderTrainerApp(ctk.CTk):
             self.save_exercise_history()
 
         self.show_workout_completed()
-    # =====================================================
-    # SUMMARY
-    # =====================================================
-
-    def show_summary(
-        self,
-        record
-    ):
-
-        self.clear_screen()
-
-
-        summary = self.card(self)
-
-        summary.configure(
-            width=800,
-            height=550
-        )
-
-        summary.pack(
-            expand=True
-        )
-
-        summary.pack_propagate(False)
-
-
-        ctk.CTkLabel(
-
-            summary,
-
-            text="WORKOUT COMPLETE",
-
-            font=("Arial", 30, "bold"),
-
-            text_color=MINT
-
-        ).pack(
-            pady=(45, 5)
-        )
-
-
-        ctk.CTkLabel(
-
-            summary,
-
-            text=(
-                record["exercise"]
-                + "  •  "
-                + record["weight"]
-            ),
-
-            text_color=GRAY,
-
-            font=("Arial", 15)
-
-        ).pack(
-            pady=(0, 25)
-        )
-
-
-        total = (
-
-            record["correct"]
-
-            + record["intermediate"]
-
-            + record["wrong"]
-        )
-
-
-        if total:
-
-            score = round(
-
-                record["correct"]
-                /
-                total
-                *
-                100
-            )
-
-        else:
-
-            score = 0
-
-
-        ctk.CTkLabel(
-
-            summary,
-
-            text=f"{score}%",
-
-            font=("Arial", 60, "bold"),
-
-            text_color=SUCCESS
-
-        ).pack()
-
-
-        ctk.CTkLabel(
-
-            summary,
-
-            text="FORM SCORE",
-
-            text_color=GRAY
-
-        ).pack()
-
-
-        results = (
-
-            f"Correct: {record['correct']}\n\n"
-
-            f"Intermediate: {record['intermediate']}\n\n"
-
-            f"Wrong: {record['wrong']}\n\n"
-
-            f"{record['sets']} sets × "
-            f"{record['reps']} reps"
-        )
-
-
-        ctk.CTkLabel(
-
-            summary,
-
-            text=results,
-
-            font=("Arial", 16),
-
-            text_color=WHITE
-
-        ).pack(
-            pady=25
-        )
-
-
-        buttons = ctk.CTkFrame(
-            summary,
-            fg_color="transparent"
-        )
-
-        buttons.pack()
-
-
-        self.button(
-
-            buttons,
-
-            "DASHBOARD",
-
-            self.show_dashboard,
-
-            width=190
-
-        ).pack(
-            side="left",
-            padx=8
-        )
-
-
-        self.button(
-
-            buttons,
-
-            "HISTORY",
-
-            self.show_history,
-
-            width=190
-
-        ).pack(
-            side="left",
-            padx=8
-        )
-
-
+    
     # =====================================================
     # HISTORY
     # =====================================================
@@ -4487,6 +4484,50 @@ class RaiderTrainerApp(ctk.CTk):
 
         ).pack(
             side="right"
+        )
+
+
+        ctk.CTkButton(
+
+            top,
+
+            text="Restore Backup",
+
+            command=self.restore_app_data,
+
+            width=140,
+
+            fg_color=CARD_LIGHT,
+
+            hover_color="#29342F",
+
+            text_color=ORANGE
+
+        ).pack(
+            side="right",
+            padx=(0, 10)
+        )
+
+
+        ctk.CTkButton(
+
+            top,
+
+            text="Export Backup",
+
+            command=self.backup_app_data,
+
+            width=140,
+
+            fg_color=CARD_LIGHT,
+
+            hover_color="#29342F",
+
+            text_color=MINT
+
+        ).pack(
+            side="right",
+            padx=(0, 10)
         )
 
 
@@ -4681,65 +4722,6 @@ class RaiderTrainerApp(ctk.CTk):
                 + " has been unlocked."
             )
         )
-
-
-    def generate_password(self):
-
-        symbols = "!@#$%&*?"
-
-        randomizer = (
-            random.SystemRandom()
-        )
-
-
-        password = [
-
-            randomizer.choice(
-                string.ascii_uppercase
-            ),
-
-            randomizer.choice(
-                string.ascii_lowercase
-            ),
-
-            randomizer.choice(
-                string.digits
-            ),
-
-            randomizer.choice(
-                symbols
-            )
-        ]
-
-
-        all_characters = (
-
-            string.ascii_letters
-            +
-            string.digits
-            +
-            symbols
-        )
-
-
-        while len(password) < 12:
-
-            password.append(
-
-                randomizer.choice(
-                    all_characters
-                )
-            )
-
-        randomizer.shuffle(
-            password
-        )
-
-
-        return "".join(
-            password
-        )
-
 
     def new_admin_password(
         self,
