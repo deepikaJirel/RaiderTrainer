@@ -25,12 +25,91 @@ class DataStore:
     def normalize_user_record(record):
         if not isinstance(record, dict):
             record = {}
+
+        raw_goals = record.get("weekly_goals")
+        if not isinstance(raw_goals, dict):
+            raw_goals = {}
+
+        try:
+            legacy_workouts = int(record.get("weekly_goal", 3))
+        except (TypeError, ValueError):
+            legacy_workouts = 3
+
+        try:
+            workouts_target = max(1, int(raw_goals.get("workouts", legacy_workouts)))
+        except (TypeError, ValueError):
+            workouts_target = max(1, legacy_workouts)
+
+        try:
+            reps_target = max(0, int(raw_goals.get("total_reps", 0)))
+        except (TypeError, ValueError):
+            reps_target = 0
+
+        try:
+            volume_target = max(0.0, float(raw_goals.get("total_volume", 0.0)))
+        except (TypeError, ValueError):
+            volume_target = 0.0
+
+        volume_unit = str(raw_goals.get("volume_unit", "lb")).lower()
+        if volume_unit not in ("lb", "kg"):
+            volume_unit = "lb"
+
+        try:
+            min_form_score = max(0, min(100, int(raw_goals.get("min_form_score", 0))))
+        except (TypeError, ValueError):
+            min_form_score = 0
+
+        raw_ex_goals = raw_goals.get("exercises")
+        if not isinstance(raw_ex_goals, dict):
+            raw_ex_goals = {}
+
+        exercises_goals = {}
+        for ex_name in EXERCISE_NAMES:
+            ex_entry = raw_ex_goals.get(ex_name)
+            if not isinstance(ex_entry, dict):
+                ex_entry = {}
+            try:
+                ex_sessions = max(0, int(ex_entry.get("sessions", 0)))
+            except (TypeError, ValueError):
+                ex_sessions = 0
+            try:
+                ex_weight = max(0.0, float(ex_entry.get("target_weight", 0.0)))
+            except (TypeError, ValueError):
+                ex_weight = 0.0
+            ex_w_unit = str(ex_entry.get("weight_unit", "lb")).lower()
+            if ex_w_unit not in ("lb", "kg"):
+                ex_w_unit = "lb"
+            try:
+                ex_volume = max(0.0, float(ex_entry.get("target_volume", 0.0)))
+            except (TypeError, ValueError):
+                ex_volume = 0.0
+            ex_v_unit = str(ex_entry.get("volume_unit", "lb")).lower()
+            if ex_v_unit not in ("lb", "kg"):
+                ex_v_unit = "lb"
+
+            exercises_goals[ex_name] = {
+                "sessions": ex_sessions,
+                "target_weight": ex_weight,
+                "weight_unit": ex_w_unit,
+                "target_volume": ex_volume,
+                "volume_unit": ex_v_unit,
+            }
+
         return {
             "password": str(record.get("password", "")),
             "role": str(record.get("role", "user")),
             "locked": bool(record.get("locked", False)),
             "attempts": int(record.get("attempts", 0)),
-            "must_change_password": bool(record.get("must_change_password", False))
+            "must_change_password": bool(record.get("must_change_password", False)),
+            "weekly_goal": workouts_target,
+            "weekly_goals": {
+                "workouts": workouts_target,
+                "total_reps": reps_target,
+                "total_volume": volume_target,
+                "volume_unit": volume_unit,
+                "min_form_score": min_form_score,
+                "exercises": exercises_goals,
+            },
         }
 
     @staticmethod

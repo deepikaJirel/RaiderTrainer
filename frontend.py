@@ -33,6 +33,7 @@ from core.storage import DataStore
 ctk.set_appearance_mode("dark")
 
 BG = "#0B0F0E"
+SIDEBAR_BG = "#0F1412"
 CARD = "#151B18"
 CARD_LIGHT = "#1C2521"
 
@@ -61,8 +62,8 @@ class RaiderTrainerApp(ctk.CTk):
         super().__init__()
 
         self.title("RaiderTrainer")
-        self.geometry("1200x760")
-        self.minsize(1050, 680)
+        self.geometry("1260x780")
+        self.minsize(1100, 700)
 
         self.configure(fg_color=BG)
         self.protocol("WM_DELETE_WINDOW", self.on_closing)
@@ -1805,7 +1806,7 @@ class RaiderTrainerApp(ctk.CTk):
         history_btn.pack(side="left", padx=10)
 
     # =====================================================
-    # COMMON UI HELPERS
+    # COMMON UI HELPERS & PERSISTENT SIDEBAR SHELL
     # =====================================================
 
     def clear_screen(self):
@@ -1842,6 +1843,142 @@ class RaiderTrainerApp(ctk.CTk):
                 return None
 
         return None
+
+    def build_app_shell(
+        self,
+        active_nav,
+        page_title,
+        subtitle=""
+    ):
+        shell = ctk.CTkFrame(self, fg_color="transparent")
+        shell.pack(fill="both", expand=True)
+
+        # LEFT PERSISTENT NAVIGATION SIDEBAR
+        sidebar = ctk.CTkFrame(
+            shell,
+            width=235,
+            fg_color=SIDEBAR_BG,
+            corner_radius=0,
+            border_width=1,
+            border_color=BORDER
+        )
+        sidebar.pack(side="left", fill="y")
+        sidebar.pack_propagate(False)
+
+        brand_box = ctk.CTkFrame(sidebar, fg_color="transparent")
+        brand_box.pack(fill="x", padx=20, pady=(24, 18))
+
+        ctk.CTkLabel(
+            brand_box,
+            text="RAIDER",
+            font=("Arial", 22, "bold"),
+            text_color=WHITE
+        ).pack(anchor="w")
+
+        ctk.CTkLabel(
+            brand_box,
+            text="TRAINER",
+            font=("Arial", 22, "bold"),
+            text_color=MINT
+        ).pack(anchor="w")
+
+        ctk.CTkFrame(
+            sidebar,
+            height=1,
+            fg_color=BORDER
+        ).pack(fill="x", padx=18, pady=(0, 14))
+
+        nav_items = [
+            ("dashboard", "Dashboard", self.show_dashboard),
+            ("goals", "Weekly Goals", self.show_weekly_goals),
+            ("trends", "Progress & Trends", self.show_progress_trends),
+            ("routines", "Saved Routines", self.show_routines),
+            ("history", "Workout History", self.show_history),
+            ("password", "Account Security", self.show_change_password),
+        ]
+
+        for key, label_txt, nav_cmd in nav_items:
+            is_active = active_nav == key
+            nav_btn = ctk.CTkButton(
+                sidebar,
+                text=f"  {label_txt}",
+                command=nav_cmd,
+                anchor="w",
+                height=42,
+                corner_radius=10,
+                fg_color="#183A2D" if is_active else "transparent",
+                hover_color="#214A3A" if is_active else CARD_LIGHT,
+                border_width=1 if is_active else 0,
+                border_color=GREEN if is_active else BORDER,
+                text_color=MINT if is_active else GRAY,
+                font=("Arial", 13, "bold" if is_active else "normal")
+            )
+            nav_btn.pack(fill="x", padx=14, pady=4)
+
+        # BOTTOM PROFILE & LOGOUT CARD
+        bottom_box = ctk.CTkFrame(sidebar, fg_color="transparent")
+        bottom_box.pack(side="bottom", fill="x", padx=14, pady=18)
+
+        user_pill = ctk.CTkFrame(
+            bottom_box,
+            fg_color=CARD,
+            corner_radius=10,
+            border_width=1,
+            border_color=BORDER
+        )
+        user_pill.pack(fill="x", pady=(0, 10))
+
+        ctk.CTkLabel(
+            user_pill,
+            text="SIGNED IN AS",
+            font=("Arial", 9, "bold"),
+            text_color=GRAY
+        ).pack(anchor="w", padx=14, pady=(10, 1))
+
+        ctk.CTkLabel(
+            user_pill,
+            text=str(self.current_user or "Athlete"),
+            font=("Arial", 14, "bold"),
+            text_color=WHITE
+        ).pack(anchor="w", padx=14, pady=(0, 10))
+
+        ctk.CTkButton(
+            bottom_box,
+            text="Log Out",
+            command=self.logout,
+            height=40,
+            corner_radius=10,
+            fg_color="#3D1F23",
+            hover_color="#542A30",
+            border_width=1,
+            border_color="#5E2D33",
+            text_color=RED,
+            font=("Arial", 13, "bold")
+        ).pack(fill="x")
+
+        # RIGHT MAIN CONTENT WORKSPACE
+        workspace = ctk.CTkFrame(shell, fg_color="transparent")
+        workspace.pack(side="right", fill="both", expand=True)
+
+        header = ctk.CTkFrame(workspace, fg_color="transparent")
+        header.pack(fill="x", padx=36, pady=(24, 10))
+
+        ctk.CTkLabel(
+            header,
+            text=page_title,
+            font=("Arial", 28, "bold"),
+            text_color=WHITE
+        ).pack(anchor="w")
+
+        if subtitle:
+            ctk.CTkLabel(
+                header,
+                text=subtitle,
+                font=("Arial", 13),
+                text_color=GRAY
+            ).pack(anchor="w", pady=(3, 0))
+
+        return workspace
 
     def button(
         self,
@@ -2404,7 +2541,8 @@ class RaiderTrainerApp(ctk.CTk):
             "password": self.hash_password(password),
             "role": "user",
             "locked": False,
-            "attempts": 0
+            "attempts": 0,
+            "weekly_goal": 3
         }
         self.save_users()
 
@@ -2427,20 +2565,18 @@ class RaiderTrainerApp(ctk.CTk):
                 "<Escape>",
                 lambda event: self.show_login()
             )
+            parent_container = self
         else:
-            self.top_bar(
-                "Change Password",
-                self.show_dashboard
-            )
-            self.bind(
-                "<Escape>",
-                lambda event: self.show_dashboard()
+            parent_container = self.build_app_shell(
+                "password",
+                "Account Security",
+                "Update your 12-character password to keep your account protected."
             )
 
-        card = self.card(self)
+        card = self.card(parent_container)
         card.configure(
             width=520,
-            height=500
+            height=480
         )
         card.pack(
             expand=True,
@@ -2625,6 +2761,637 @@ class RaiderTrainerApp(ctk.CTk):
 
         return current, longest
 
+    def get_user_weekly_goals(self):
+        user_rec = self.users.get(self.current_user, {})
+        normalized = self.normalize_user_record(user_rec)
+        return normalized["weekly_goals"]
+
+    def compute_weekly_progress(self, user_history):
+        today = datetime.now().date()
+        week_start = today - timedelta(days=today.weekday())  # Monday
+        week_end = week_start + timedelta(days=6)
+
+        weekly_records = []
+        for record in user_history:
+            raw_date = str(record.get("date", "")).strip()
+            for fmt in ("%m/%d/%Y", "%Y-%m-%d", "%m-%d-%Y"):
+                try:
+                    parsed = datetime.strptime(raw_date, fmt).date()
+                    if week_start <= parsed <= week_end:
+                        weekly_records.append(record)
+                    break
+                except ValueError:
+                    continue
+
+        goals = self.get_user_weekly_goals()
+        workouts_goal = max(1, int(goals.get("workouts", 3)))
+
+        total_reps = 0
+        total_correct = 0
+        total_intermediate = 0
+        total_vol_lb = 0.0
+
+        ex_actuals = {
+            ex: {"sessions": 0, "max_weight_lb": 0.0, "volume_lb": 0.0}
+            for ex in EXERCISE_NAMES
+        }
+
+        for r in weekly_records:
+            c = int(r.get("correct", 0))
+            i = int(r.get("intermediate", 0))
+            w = int(r.get("wrong", 0))
+            reps_done = c + i + w
+
+            total_reps += reps_done
+            total_correct += c
+            total_intermediate += i
+
+            parts = str(r.get("weight", "0 lb")).split()
+            try:
+                raw_wt = float(parts[0])
+            except (ValueError, IndexError):
+                raw_wt = 0.0
+            unit = parts[1].lower() if len(parts) > 1 else "lb"
+            wt_lb = raw_wt * 2.20462 if unit == "kg" else raw_wt
+            vol_lb = wt_lb * reps_done
+            total_vol_lb += vol_lb
+
+            ex = r.get("exercise")
+            if ex in ex_actuals:
+                ex_actuals[ex]["sessions"] += 1
+                ex_actuals[ex]["volume_lb"] += vol_lb
+                if reps_done > 0 and wt_lb > ex_actuals[ex]["max_weight_lb"]:
+                    ex_actuals[ex]["max_weight_lb"] = wt_lb
+
+        avg_form = (
+            round(((total_correct + 0.5 * total_intermediate) / total_reps) * 100)
+            if total_reps > 0
+            else 0
+        )
+
+        return {
+            "workouts_done": len(weekly_records),
+            "workouts_goal": workouts_goal,
+            "total_reps": total_reps,
+            "total_vol_lb": total_vol_lb,
+            "avg_form": avg_form,
+            "exercises": ex_actuals,
+            "goals": goals,
+            "week_start": week_start,
+            "week_end": week_end,
+        }
+
+    def adjust_weekly_goal(self, delta):
+        if not self.current_user or self.current_user not in self.users:
+            return
+        user_rec = self.users[self.current_user]
+        goals = self.get_user_weekly_goals()
+        new_goal = max(1, int(goals.get("workouts", 3)) + delta)
+        goals["workouts"] = new_goal
+        user_rec["weekly_goal"] = new_goal
+        user_rec["weekly_goals"] = goals
+        self.save_users()
+        self.render_weekly_goal_ring()
+
+    def render_weekly_goal_ring(self):
+        if (
+            getattr(self, "goal_ring_canvas", None) is None
+            or not self.goal_ring_canvas.winfo_exists()
+        ):
+            return
+
+        user_history = [
+            w for w in self.history
+            if w.get("username") == self.current_user
+        ]
+        prog = self.compute_weekly_progress(user_history)
+        done = prog["workouts_done"]
+        goal = prog["workouts_goal"]
+        pct = min(1.0, done / max(1, goal))
+
+        canvas = self.goal_ring_canvas
+        canvas.delete("all")
+
+        canvas.create_oval(
+            12,
+            12,
+            108,
+            108,
+            outline=CARD_LIGHT,
+            width=10
+        )
+
+        if pct > 0:
+            extent = -359.9 if pct >= 1.0 else -(pct * 360.0)
+            arc_color = SUCCESS if done >= goal else MINT
+            canvas.create_arc(
+                12,
+                12,
+                108,
+                108,
+                start=90,
+                extent=extent,
+                style="arc",
+                outline=arc_color,
+                width=10
+            )
+
+        count_font_size = 15 if (done >= 100 or goal >= 100) else 18
+        canvas.create_text(
+            60,
+            54,
+            text=f"{done}/{goal}",
+            fill=WHITE,
+            font=("Arial", count_font_size, "bold")
+        )
+        canvas.create_text(
+            60,
+            74,
+            text="THIS WEEK",
+            fill=GRAY,
+            font=("Arial", 8, "bold")
+        )
+
+        if (
+            getattr(self, "goal_status_label", None) is not None
+            and self.goal_status_label.winfo_exists()
+        ):
+            if done >= goal:
+                msg = f"Goal hit! ({done}/{goal} workouts)"
+                col = SUCCESS
+            else:
+                rem = goal - done
+                msg = f"{rem} more to hit {goal}/wk"
+                col = MINT
+            self.goal_status_label.configure(text=msg, text_color=col)
+
+    # =====================================================
+    # GRANULAR WEEKLY GOALS PAGE
+    # =====================================================
+
+    def show_weekly_goals(self):
+        self.clear_screen()
+
+        user_history = [
+            w for w in self.history
+            if w.get("username") == self.current_user
+        ]
+        prog = self.compute_weekly_progress(user_history)
+        goals = prog["goals"]
+        wk_range = (
+            f"{prog['week_start'].strftime('%b %d')} – "
+            f"{prog['week_end'].strftime('%b %d, %Y')}"
+        )
+
+        workspace = self.build_app_shell(
+            "goals",
+            "Weekly Training Goals",
+            f"Active week: {wk_range} (Mon–Sun)  •  Customize overall & per-exercise targets."
+        )
+
+        self.goals_message = ctk.CTkLabel(
+            workspace,
+            text="",
+            font=("Arial", 13, "bold"),
+            text_color=SUCCESS
+        )
+        self.goals_message.pack(pady=(2, 4))
+
+        scroll = ctk.CTkScrollableFrame(
+            workspace,
+            fg_color="transparent"
+        )
+        scroll.pack(
+            fill="both",
+            expand=True,
+            padx=36,
+            pady=(4, 24)
+        )
+
+        # SECTION 1: OVERALL WEEKLY TARGETS
+        overall_card = self.card(scroll)
+        overall_card.pack(fill="x", pady=(0, 14))
+
+        ctk.CTkLabel(
+            overall_card,
+            text="OVERALL WEEKLY TARGETS",
+            font=("Arial", 15, "bold"),
+            text_color=WHITE
+        ).pack(anchor="w", padx=24, pady=(18, 4))
+
+        ctk.CTkLabel(
+            overall_card,
+            text="Set 0 on optional targets (Reps, Volume, or Form Score) to disable them.",
+            font=("Arial", 12),
+            text_color=GRAY
+        ).pack(anchor="w", padx=24, pady=(0, 14))
+
+        overall_grid = ctk.CTkFrame(overall_card, fg_color="transparent")
+        overall_grid.pack(fill="x", padx=24, pady=(0, 18))
+
+        vol_unit = goals.get("volume_unit", "lb")
+        actual_vol_disp = (
+            round(prog["total_vol_lb"] / 2.20462, 1)
+            if vol_unit == "kg"
+            else round(prog["total_vol_lb"], 1)
+        )
+        target_vol_val = float(goals.get("total_volume", 0.0))
+        fmt_target_vol = (
+            int(target_vol_val)
+            if target_vol_val.is_integer()
+            else round(target_vol_val, 1)
+        )
+
+        overall_specs = [
+            (
+                "workouts",
+                "WORKOUTS / WEEK",
+                str(goals.get("workouts", 3)),
+                prog["workouts_done"],
+                float(goals.get("workouts", 3)),
+                f"{prog['workouts_done']} / {goals.get('workouts', 3)} sessions",
+                None
+            ),
+            (
+                "total_reps",
+                "TOTAL WEEKLY REPS",
+                str(goals.get("total_reps", 0)),
+                prog["total_reps"],
+                float(goals.get("total_reps", 0)),
+                f"{prog['total_reps']} / {goals.get('total_reps', 0)} reps"
+                if goals.get("total_reps", 0) > 0
+                else f"{prog['total_reps']} reps (no target)",
+                None
+            ),
+            (
+                "total_volume",
+                "TOTAL WEEKLY VOLUME",
+                str(fmt_target_vol),
+                actual_vol_disp,
+                target_vol_val,
+                f"{actual_vol_disp:g} / {fmt_target_vol} {vol_unit}"
+                if target_vol_val > 0
+                else f"{actual_vol_disp:g} {vol_unit} (no target)",
+                vol_unit
+            ),
+            (
+                "min_form_score",
+                "MIN FORM SCORE (%)",
+                str(goals.get("min_form_score", 0)),
+                prog["avg_form"],
+                float(goals.get("min_form_score", 0)),
+                f"{prog['avg_form']}% / {goals.get('min_form_score', 0)}%"
+                if goals.get("min_form_score", 0) > 0
+                else f"{prog['avg_form']}% avg (no target)",
+                None
+            ),
+        ]
+
+        self.overall_goal_inputs = {}
+
+        for idx, (key, title_txt, init_val, actual_v, target_v, status_txt, unit_val) in enumerate(overall_specs):
+            box = ctk.CTkFrame(
+                overall_grid,
+                fg_color=CARD_LIGHT,
+                corner_radius=12,
+                border_width=1,
+                border_color=BORDER
+            )
+            box.pack(
+                side="left",
+                fill="both",
+                expand=True,
+                padx=(0 if idx == 0 else 6, 0 if idx == 3 else 6)
+            )
+
+            ctk.CTkLabel(
+                box,
+                text=title_txt,
+                font=("Arial", 10, "bold"),
+                text_color=MINT
+            ).pack(anchor="w", padx=14, pady=(12, 6))
+
+            input_row = ctk.CTkFrame(box, fg_color="transparent")
+            input_row.pack(fill="x", padx=14, pady=(0, 8))
+
+            entry = ctk.CTkEntry(
+                input_row,
+                width=95 if unit_val else 135,
+                height=34,
+                fg_color=CARD,
+                border_color=BORDER,
+                text_color=WHITE,
+                font=("Arial", 13, "bold")
+            )
+            entry.insert(0, init_val)
+            entry.pack(side="left")
+
+            unit_seg = None
+            if unit_val:
+                unit_seg = ctk.CTkSegmentedButton(
+                    input_row,
+                    values=["lb", "kg"],
+                    width=74,
+                    height=34,
+                    fg_color=CARD,
+                    selected_color=GREEN,
+                    selected_hover_color=GREEN_HOVER,
+                    unselected_color=CARD,
+                    text_color=WHITE
+                )
+                unit_seg.set(unit_val)
+                unit_seg.pack(side="left", padx=(6, 0))
+
+            self.overall_goal_inputs[key] = (entry, unit_seg)
+
+            ratio = (
+                min(1.0, actual_v / target_v)
+                if target_v > 0
+                else (1.0 if actual_v > 0 else 0.0)
+            )
+            pbar = ctk.CTkProgressBar(
+                box,
+                height=8,
+                corner_radius=4,
+                fg_color=CARD,
+                progress_color=SUCCESS if (target_v > 0 and actual_v >= target_v) else MINT
+            )
+            pbar.set(ratio)
+            pbar.pack(fill="x", padx=14, pady=(0, 4))
+
+            ctk.CTkLabel(
+                box,
+                text=status_txt,
+                font=("Arial", 11),
+                text_color=SUCCESS if (target_v > 0 and actual_v >= target_v) else GRAY
+            ).pack(anchor="w", padx=14, pady=(0, 12))
+
+        # SECTION 2: PER-EXERCISE WEEKLY TARGETS (WEIGHT, VOLUME, SESSIONS)
+        ex_section_card = self.card(scroll)
+        ex_section_card.pack(fill="x", pady=(0, 16))
+
+        ctk.CTkLabel(
+            ex_section_card,
+            text="PER-EXERCISE WEEKLY TARGETS",
+            font=("Arial", 15, "bold"),
+            text_color=WHITE
+        ).pack(anchor="w", padx=24, pady=(18, 4))
+
+        ctk.CTkLabel(
+            ex_section_card,
+            text="Customize weekly sessions, target working weight, and weekly volume independently for each lift.",
+            font=("Arial", 12),
+            text_color=GRAY
+        ).pack(anchor="w", padx=24, pady=(0, 14))
+
+        self.exercise_goal_inputs = {}
+        ex_goals_cfg = goals.get("exercises", {})
+        ex_actuals_map = prog["exercises"]
+
+        for ex_name in EXERCISE_NAMES:
+            g_cfg = ex_goals_cfg.get(ex_name, {})
+            act = ex_actuals_map.get(
+                ex_name,
+                {"sessions": 0, "max_weight_lb": 0.0, "volume_lb": 0.0}
+            )
+
+            ex_row = ctk.CTkFrame(
+                ex_section_card,
+                fg_color=CARD_LIGHT,
+                corner_radius=12,
+                border_width=1,
+                border_color=BORDER
+            )
+            ex_row.pack(fill="x", padx=24, pady=6)
+
+            header_line = ctk.CTkFrame(ex_row, fg_color="transparent")
+            header_line.pack(fill="x", padx=18, pady=(12, 8))
+
+            ctk.CTkLabel(
+                header_line,
+                text=ex_name.upper(),
+                font=("Arial", 15, "bold"),
+                text_color=MINT
+            ).pack(side="left")
+
+            w_unit = g_cfg.get("weight_unit", "lb")
+            v_unit = g_cfg.get("volume_unit", "lb")
+
+            act_wt_disp = (
+                round(act["max_weight_lb"] / 2.20462, 1)
+                if w_unit == "kg"
+                else round(act["max_weight_lb"], 1)
+            )
+            act_vol_disp = (
+                round(act["volume_lb"] / 2.20462, 1)
+                if v_unit == "kg"
+                else round(act["volume_lb"], 1)
+            )
+
+            ctk.CTkLabel(
+                header_line,
+                text=(
+                    f"This week: {act['sessions']} session(s)  •  "
+                    f"Top weight: {act_wt_disp:g} {w_unit}  •  "
+                    f"Volume: {act_vol_disp:g} {v_unit}"
+                ),
+                font=("Arial", 12, "bold"),
+                text_color=GRAY
+            ).pack(side="right")
+
+            fields_row = ctk.CTkFrame(ex_row, fg_color="transparent")
+            fields_row.pack(fill="x", padx=18, pady=(0, 14))
+
+            # 1. Target Sessions
+            s_col = ctk.CTkFrame(fields_row, fg_color="transparent")
+            s_col.pack(side="left", fill="x", expand=True, padx=(0, 10))
+            ctk.CTkLabel(
+                s_col,
+                text="Target Sessions / wk",
+                font=("Arial", 11, "bold"),
+                text_color=GRAY
+            ).pack(anchor="w", pady=(0, 4))
+            sess_entry = ctk.CTkEntry(
+                s_col,
+                width=140,
+                height=34,
+                fg_color=CARD,
+                border_color=BORDER,
+                text_color=WHITE
+            )
+            sess_entry.insert(0, str(g_cfg.get("sessions", 0)))
+            sess_entry.pack(anchor="w")
+
+            # 2. Target Max Weight
+            w_col = ctk.CTkFrame(fields_row, fg_color="transparent")
+            w_col.pack(side="left", fill="x", expand=True, padx=10)
+            ctk.CTkLabel(
+                w_col,
+                text="Target Weight",
+                font=("Arial", 11, "bold"),
+                text_color=GRAY
+            ).pack(anchor="w", pady=(0, 4))
+            w_in = ctk.CTkFrame(w_col, fg_color="transparent")
+            w_in.pack(anchor="w")
+            wt_val = float(g_cfg.get("target_weight", 0.0))
+            wt_entry = ctk.CTkEntry(
+                w_in,
+                width=110,
+                height=34,
+                fg_color=CARD,
+                border_color=BORDER,
+                text_color=WHITE
+            )
+            wt_entry.insert(0, str(int(wt_val) if wt_val.is_integer() else wt_val))
+            wt_entry.pack(side="left")
+            wt_unit_seg = ctk.CTkSegmentedButton(
+                w_in,
+                values=["lb", "kg"],
+                width=76,
+                height=34,
+                fg_color=CARD,
+                selected_color=GREEN,
+                selected_hover_color=GREEN_HOVER,
+                unselected_color=CARD,
+                text_color=WHITE
+            )
+            wt_unit_seg.set(w_unit)
+            wt_unit_seg.pack(side="left", padx=(6, 0))
+
+            # 3. Target Weekly Volume
+            v_col = ctk.CTkFrame(fields_row, fg_color="transparent")
+            v_col.pack(side="left", fill="x", expand=True, padx=(10, 0))
+            ctk.CTkLabel(
+                v_col,
+                text="Target Weekly Volume",
+                font=("Arial", 11, "bold"),
+                text_color=GRAY
+            ).pack(anchor="w", pady=(0, 4))
+            v_in = ctk.CTkFrame(v_col, fg_color="transparent")
+            v_in.pack(anchor="w")
+            vol_val = float(g_cfg.get("target_volume", 0.0))
+            vol_entry = ctk.CTkEntry(
+                v_in,
+                width=110,
+                height=34,
+                fg_color=CARD,
+                border_color=BORDER,
+                text_color=WHITE
+            )
+            vol_entry.insert(0, str(int(vol_val) if vol_val.is_integer() else vol_val))
+            vol_entry.pack(side="left")
+            vol_unit_seg = ctk.CTkSegmentedButton(
+                v_in,
+                values=["lb", "kg"],
+                width=76,
+                height=34,
+                fg_color=CARD,
+                selected_color=GREEN,
+                selected_hover_color=GREEN_HOVER,
+                unselected_color=CARD,
+                text_color=WHITE
+            )
+            vol_unit_seg.set(v_unit)
+            vol_unit_seg.pack(side="left", padx=(6, 0))
+
+            self.exercise_goal_inputs[ex_name] = {
+                "sessions": sess_entry,
+                "weight": wt_entry,
+                "weight_unit": wt_unit_seg,
+                "volume": vol_entry,
+                "volume_unit": vol_unit_seg,
+            }
+
+        ctk.CTkFrame(ex_section_card, height=12, fg_color="transparent").pack()
+
+        # SAVE BUTTON ROW
+        save_row = ctk.CTkFrame(scroll, fg_color="transparent")
+        save_row.pack(pady=(2, 16))
+
+        self.button(
+            save_row,
+            "SAVE WEEKLY GOALS",
+            self.save_weekly_goals,
+            width=260,
+            color=GREEN
+        ).pack(side="left", padx=8)
+
+        ctk.CTkButton(
+            save_row,
+            text="BACK TO DASHBOARD",
+            command=self.show_dashboard,
+            width=210,
+            height=48,
+            corner_radius=12,
+            fg_color=CARD_LIGHT,
+            hover_color="#29342F",
+            border_width=1,
+            border_color=BORDER,
+            text_color=MINT,
+            font=("Arial", 14, "bold")
+        ).pack(side="left", padx=8)
+
+    def save_weekly_goals(self):
+        if not self.current_user or self.current_user not in self.users:
+            return
+
+        try:
+            workouts_t = int(self.overall_goal_inputs["workouts"][0].get().strip())
+            reps_t = int(self.overall_goal_inputs["total_reps"][0].get().strip())
+            vol_t = float(self.overall_goal_inputs["total_volume"][0].get().strip())
+            vol_u = self.overall_goal_inputs["total_volume"][1].get()
+            form_t = int(self.overall_goal_inputs["min_form_score"][0].get().strip())
+
+            if workouts_t < 1:
+                raise ValueError("Workouts per week must be at least 1.")
+            if reps_t < 0 or vol_t < 0:
+                raise ValueError("Reps and volume targets cannot be negative.")
+            if form_t < 0 or form_t > 100:
+                raise ValueError("Form score target must be between 0 and 100%.")
+
+            ex_goals = {}
+            for ex_name, widgets in self.exercise_goal_inputs.items():
+                s_val = int(widgets["sessions"].get().strip())
+                w_val = float(widgets["weight"].get().strip())
+                v_val = float(widgets["volume"].get().strip())
+                if s_val < 0 or w_val < 0 or v_val < 0:
+                    raise ValueError(f"{ex_name} targets cannot be negative.")
+                ex_goals[ex_name] = {
+                    "sessions": s_val,
+                    "target_weight": round(w_val, 2),
+                    "weight_unit": widgets["weight_unit"].get(),
+                    "target_volume": round(v_val, 2),
+                    "volume_unit": widgets["volume_unit"].get(),
+                }
+        except ValueError as err:
+            self.goals_message.configure(
+                text=f"Invalid input: {err}",
+                text_color=RED
+            )
+            return
+
+        user_rec = self.users[self.current_user]
+        user_rec["weekly_goal"] = workouts_t
+        user_rec["weekly_goals"] = {
+            "workouts": workouts_t,
+            "total_reps": reps_t,
+            "total_volume": round(vol_t, 2),
+            "volume_unit": vol_u,
+            "min_form_score": form_t,
+            "exercises": ex_goals,
+        }
+        self.save_users()
+
+        self.show_weekly_goals()
+        if (
+            getattr(self, "goals_message", None) is not None
+            and self.goals_message.winfo_exists()
+        ):
+            self.goals_message.configure(
+                text="Weekly training goals saved!",
+                text_color=SUCCESS
+            )
+
     def compute_user_personal_records(self, user_history):
         prs = {}
 
@@ -2689,136 +3456,13 @@ class RaiderTrainerApp(ctk.CTk):
     def show_dashboard(self):
         self.clear_screen()
 
-        header = ctk.CTkFrame(
-            self,
-            fg_color="transparent"
-        )
-        header.pack(
-            fill="x",
-            padx=50,
-            pady=(24, 10)
+        workspace = self.build_app_shell(
+            "dashboard",
+            f"Welcome back, {self.current_user}",
+            "Monitor your weekly goal, personal records, streak, and launch a tracked session."
         )
 
-        left_header = ctk.CTkFrame(
-            header,
-            fg_color="transparent"
-        )
-        left_header.pack(side="left")
-
-        ctk.CTkLabel(
-            left_header,
-            text=f"Welcome back, {self.current_user}",
-            font=("Arial", 28, "bold"),
-            text_color=WHITE
-        ).pack(anchor="w")
-
-        ctk.CTkLabel(
-            left_header,
-            text="Track your exercises, personal records, streak, and workout history.",
-            font=("Arial", 14),
-            text_color=GRAY
-        ).pack(
-            anchor="w",
-            pady=(4, 0)
-        )
-
-        right_header = ctk.CTkFrame(
-            header,
-            fg_color="transparent"
-        )
-        right_header.pack(side="right")
-
-        trends_header_btn = ctk.CTkButton(
-            right_header,
-            text="Progress & Trends",
-            command=self.show_progress_trends,
-            width=160,
-            height=42,
-            corner_radius=10,
-            fg_color=GREEN,
-            hover_color=GREEN_HOVER,
-            text_color=WHITE,
-            font=("Arial", 13, "bold")
-        )
-        trends_header_btn.pack(
-            side="left",
-            padx=(0, 10)
-        )
-
-        routines_header_btn = ctk.CTkButton(
-            right_header,
-            text="Saved Routines",
-            command=self.show_routines,
-            width=150,
-            height=42,
-            corner_radius=10,
-            fg_color=CARD_LIGHT,
-            hover_color="#29342F",
-            border_width=1,
-            border_color=BORDER,
-            text_color=MINT,
-            font=("Arial", 13, "bold")
-        )
-        routines_header_btn.pack(
-            side="left",
-            padx=(0, 10)
-        )
-
-        history_header_btn = ctk.CTkButton(
-            right_header,
-            text="Workout History",
-            command=self.show_history,
-            width=155,
-            height=42,
-            corner_radius=10,
-            fg_color=CARD_LIGHT,
-            hover_color="#29342F",
-            border_width=1,
-            border_color=BORDER,
-            text_color=WHITE,
-            font=("Arial", 13, "bold")
-        )
-        history_header_btn.pack(
-            side="left",
-            padx=(0, 10)
-        )
-
-        change_pw_btn = ctk.CTkButton(
-            right_header,
-            text="Change Password",
-            command=self.show_change_password,
-            width=165,
-            height=42,
-            corner_radius=10,
-            fg_color=CARD_LIGHT,
-            hover_color="#29342F",
-            border_width=1,
-            border_color=BORDER,
-            text_color=MINT,
-            font=("Arial", 13, "bold")
-        )
-        change_pw_btn.pack(
-            side="left",
-            padx=(0, 10)
-        )
-
-        logout_btn = ctk.CTkButton(
-            right_header,
-            text="Log Out",
-            command=self.logout,
-            width=120,
-            height=42,
-            corner_radius=10,
-            fg_color="#3D1F23",
-            hover_color="#542A30",
-            border_width=1,
-            border_color="#5E2D33",
-            text_color=RED,
-            font=("Arial", 13, "bold")
-        )
-        logout_btn.pack(side="left")
-
-        # USER METRICS, STREAK & PERSONAL RECORDS
+        # USER METRICS & STREAK
         user_history = [
             workout for workout in self.history
             if workout.get("username") == self.current_user
@@ -2860,22 +3504,119 @@ class RaiderTrainerApp(ctk.CTk):
             f"Best: {longest_streak} day{'s' if longest_streak != 1 else ''}"
         )
 
-        stats_row = ctk.CTkFrame(
-            self,
+        # TOP ROW: WEEKLY GOAL RING CARD + 4 KPI METRIC CARDS
+        top_overview = ctk.CTkFrame(
+            workspace,
             fg_color="transparent"
         )
-        stats_row.pack(
+        top_overview.pack(
             fill="x",
-            padx=50,
-            pady=(6, 12)
+            padx=36,
+            pady=(4, 12)
         )
 
+        goal_card = self.card(top_overview)
+        goal_card.configure(width=365, height=136)
+        goal_card.pack(side="left", padx=(0, 10))
+        goal_card.pack_propagate(False)
+
+        self.goal_ring_canvas = ctk.CTkCanvas(
+            goal_card,
+            width=120,
+            height=120,
+            bg=CARD,
+            highlightthickness=0
+        )
+        self.goal_ring_canvas.pack(side="left", padx=(10, 4), pady=8)
+
+        goal_info = ctk.CTkFrame(goal_card, fg_color="transparent")
+        goal_info.pack(
+            side="left",
+            fill="both",
+            expand=True,
+            padx=(4, 12),
+            pady=12
+        )
+
+        ctk.CTkLabel(
+            goal_info,
+            text="WEEKLY GOAL",
+            font=("Arial", 10, "bold"),
+            text_color=GRAY
+        ).pack(anchor="w")
+
+        self.goal_status_label = ctk.CTkLabel(
+            goal_info,
+            text="",
+            font=("Arial", 12, "bold"),
+            text_color=MINT,
+            wraplength=205,
+            justify="left"
+        )
+        self.goal_status_label.pack(anchor="w", pady=(4, 8))
+
+        goal_btn_row = ctk.CTkFrame(goal_info, fg_color="transparent")
+        goal_btn_row.pack(anchor="w")
+
+        ctk.CTkButton(
+            goal_btn_row,
+            text="-",
+            command=lambda: self.adjust_weekly_goal(-1),
+            width=28,
+            height=26,
+            corner_radius=6,
+            fg_color=CARD_LIGHT,
+            hover_color="#29342F",
+            text_color=WHITE,
+            font=("Arial", 13, "bold")
+        ).pack(side="left", padx=(0, 4))
+
+        ctk.CTkLabel(
+            goal_btn_row,
+            text="Target/wk",
+            font=("Arial", 10),
+            text_color=GRAY
+        ).pack(side="left", padx=(0, 4))
+
+        ctk.CTkButton(
+            goal_btn_row,
+            text="+",
+            command=lambda: self.adjust_weekly_goal(1),
+            width=28,
+            height=26,
+            corner_radius=6,
+            fg_color=CARD_LIGHT,
+            hover_color="#29342F",
+            text_color=WHITE,
+            font=("Arial", 13, "bold")
+        ).pack(side="left")
+
+        ctk.CTkButton(
+            goal_btn_row,
+            text="CUSTOMIZE →",
+            command=self.show_weekly_goals,
+            width=92,
+            height=26,
+            corner_radius=6,
+            fg_color="#183A2D",
+            hover_color="#214A3A",
+            border_width=1,
+            border_color=GREEN,
+            text_color=MINT,
+            font=("Arial", 10, "bold")
+        ).pack(side="left", padx=(8, 0))
+
+        self.render_weekly_goal_ring()
+
+        stats_grid = ctk.CTkFrame(top_overview, fg_color="transparent")
+        stats_grid.pack(side="left", fill="both", expand=True)
+
         metrics = [
-            ("WORKOUTS LOGGED", str(total_workouts), "All sessions", MINT),
-            ("TOTAL REPS TRACKED", str(total_reps), "Cumulative volume", WHITE),
-            ("OVERALL FORM SCORE", form_score_text, "Weighted accuracy", SUCCESS),
+            ("WORKOUTS", str(total_workouts), "All sessions", MINT),
+            ("TOTAL REPS", str(total_reps), "Tracked reps", WHITE),
+            ("FORM SCORE", form_score_text, "Weighted avg", SUCCESS),
             (
-                "ACTIVE STREAK",
+                "STREAK",
                 streak_value_txt,
                 streak_sub_txt,
                 ORANGE if current_streak > 0 else GRAY
@@ -2883,13 +3624,15 @@ class RaiderTrainerApp(ctk.CTk):
         ]
 
         for idx, (label_txt, value_txt, sub_txt, accent_color) in enumerate(metrics):
-            metric_card = self.card(stats_row)
+            metric_card = self.card(stats_grid)
+            metric_card.configure(height=136)
             metric_card.pack(
                 side="left",
                 fill="both",
                 expand=True,
-                padx=(0 if idx == 0 else 6, 0 if idx == len(metrics) - 1 else 6)
+                padx=(0 if idx == 0 else 5, 0 if idx == len(metrics) - 1 else 5)
             )
+            metric_card.pack_propagate(False)
 
             ctk.CTkLabel(
                 metric_card,
@@ -2898,18 +3641,18 @@ class RaiderTrainerApp(ctk.CTk):
                 text_color=GRAY
             ).pack(
                 anchor="w",
-                padx=20,
-                pady=(14, 2)
+                padx=16,
+                pady=(18, 4)
             )
 
             ctk.CTkLabel(
                 metric_card,
                 text=value_txt,
-                font=("Arial", 26, "bold"),
+                font=("Arial", 24, "bold"),
                 text_color=accent_color
             ).pack(
                 anchor="w",
-                padx=20
+                padx=16
             )
 
             ctk.CTkLabel(
@@ -2919,20 +3662,20 @@ class RaiderTrainerApp(ctk.CTk):
                 text_color=GRAY
             ).pack(
                 anchor="w",
-                padx=20,
-                pady=(1, 12)
+                padx=16,
+                pady=(4, 12)
             )
 
         # PERSONAL RECORDS (PRs) STRIP
         prs = self.compute_user_personal_records(user_history)
 
         pr_row = ctk.CTkFrame(
-            self,
+            workspace,
             fg_color="transparent"
         )
         pr_row.pack(
             fill="x",
-            padx=50,
+            padx=36,
             pady=(0, 12)
         )
 
@@ -2943,11 +3686,11 @@ class RaiderTrainerApp(ctk.CTk):
                 side="left",
                 fill="x",
                 expand=True,
-                padx=(0 if idx == 0 else 8, 0 if idx == len(EXERCISE_NAMES) - 1 else 8)
+                padx=(0 if idx == 0 else 6, 0 if idx == len(EXERCISE_NAMES) - 1 else 6)
             )
 
             pr_top = ctk.CTkFrame(pr_card, fg_color="transparent")
-            pr_top.pack(fill="x", padx=20, pady=(12, 4))
+            pr_top.pack(fill="x", padx=18, pady=(12, 4))
 
             ctk.CTkLabel(
                 pr_top,
@@ -2966,24 +3709,24 @@ class RaiderTrainerApp(ctk.CTk):
             ctk.CTkLabel(
                 pr_card,
                 text=(
-                    f"Max Weight: {ex_pr['max_weight']}   •   "
-                    f"Best Vol: {ex_pr['max_volume']}   •   "
-                    f"Top Form: {ex_pr['best_score']}"
+                    f"Max: {ex_pr['max_weight']}  •  "
+                    f"Vol: {ex_pr['max_volume']}  •  "
+                    f"Form: {ex_pr['best_score']}"
                 ),
                 font=("Arial", 12, "bold"),
                 text_color=WHITE
-            ).pack(anchor="w", padx=20, pady=(0, 12))
+            ).pack(anchor="w", padx=18, pady=(0, 12))
 
         # PRIMARY ACTION CARDS (Driven by EXERCISES registry)
         cards_row = ctk.CTkFrame(
-            self,
+            workspace,
             fg_color="transparent"
         )
         cards_row.pack(
             fill="both",
             expand=True,
-            padx=50,
-            pady=(4, 28)
+            padx=36,
+            pady=(4, 26)
         )
 
         for idx, ex_name in enumerate(EXERCISE_NAMES):
@@ -2993,7 +3736,7 @@ class RaiderTrainerApp(ctk.CTk):
                 side="left",
                 fill="both",
                 expand=True,
-                padx=(0 if idx == 0 else 8, 0 if idx == len(EXERCISE_NAMES) - 1 else 8)
+                padx=(0 if idx == 0 else 6, 0 if idx == len(EXERCISE_NAMES) - 1 else 6)
             )
 
             ctk.CTkLabel(
@@ -3003,7 +3746,7 @@ class RaiderTrainerApp(ctk.CTk):
                 text_color=WHITE
             ).pack(
                 anchor="w",
-                padx=24,
+                padx=22,
                 pady=(20, 6)
             )
 
@@ -3012,12 +3755,12 @@ class RaiderTrainerApp(ctk.CTk):
                 text=cfg["short_desc"],
                 font=("Arial", 13),
                 text_color=GRAY,
-                wraplength=260,
+                wraplength=235,
                 justify="left"
             ).pack(
                 anchor="w",
-                padx=24,
-                pady=(0, 16)
+                padx=22,
+                pady=(0, 14)
             )
 
             btn = ctk.CTkButton(
@@ -3034,7 +3777,7 @@ class RaiderTrainerApp(ctk.CTk):
             btn.pack(
                 side="bottom",
                 fill="x",
-                padx=24,
+                padx=22,
                 pady=18
             )
 
@@ -4261,19 +5004,20 @@ class RaiderTrainerApp(ctk.CTk):
     def show_progress_trends(self):
         self.clear_screen()
 
-        self.top_bar(
+        workspace = self.build_app_shell(
+            "trends",
             "Progress & Trends",
-            self.show_dashboard
+            "Visualize form score improvements, volume progression, and rep quality over time."
         )
 
         controls = ctk.CTkFrame(
-            self,
+            workspace,
             fg_color="transparent"
         )
         controls.pack(
             fill="x",
-            padx=50,
-            pady=(6, 10)
+            padx=36,
+            pady=(4, 10)
         )
 
         ctk.CTkLabel(
@@ -4329,21 +5073,21 @@ class RaiderTrainerApp(ctk.CTk):
         self.trends_metric_selector.pack(side="left")
 
         self.trends_summary_row = ctk.CTkFrame(
-            self,
+            workspace,
             fg_color="transparent"
         )
         self.trends_summary_row.pack(
             fill="x",
-            padx=50,
+            padx=36,
             pady=(0, 12)
         )
 
-        chart_card = self.card(self)
+        chart_card = self.card(workspace)
         chart_card.pack(
             fill="both",
             expand=True,
-            padx=50,
-            pady=(0, 26)
+            padx=36,
+            pady=(0, 24)
         )
 
         chart_header = ctk.CTkFrame(
@@ -4821,13 +5565,14 @@ class RaiderTrainerApp(ctk.CTk):
     def show_routines(self):
         self.clear_screen()
 
-        self.top_bar(
+        workspace = self.build_app_shell(
+            "routines",
             "Saved Workout Routines",
-            self.show_dashboard
+            "Launch, edit, or manage your custom workout presets."
         )
 
         self.routines_message = ctk.CTkLabel(
-            self,
+            workspace,
             text="",
             font=("Arial", 13, "bold"),
             text_color=MINT
@@ -4835,14 +5580,14 @@ class RaiderTrainerApp(ctk.CTk):
         self.routines_message.pack(pady=(2, 4))
 
         scroll = ctk.CTkScrollableFrame(
-            self,
+            workspace,
             fg_color="transparent"
         )
         scroll.pack(
             fill="both",
             expand=True,
-            padx=50,
-            pady=(6, 25)
+            padx=36,
+            pady=(4, 24)
         )
 
         user_routines = [
@@ -5035,19 +5780,20 @@ class RaiderTrainerApp(ctk.CTk):
     def show_history(self):
         self.clear_screen()
 
-        self.top_bar(
+        workspace = self.build_app_shell(
+            "history",
             "Workout History",
-            self.show_dashboard
+            "Filter, sort, inspect rep-by-rep breakdowns, or export your log as CSV."
         )
 
         toolbar = ctk.CTkFrame(
-            self,
+            workspace,
             fg_color="transparent"
         )
         toolbar.pack(
             fill="x",
-            padx=50,
-            pady=(6, 4)
+            padx=36,
+            pady=(4, 4)
         )
 
         ctk.CTkLabel(
@@ -5158,7 +5904,7 @@ class RaiderTrainerApp(ctk.CTk):
         export_csv_btn.pack(side="right")
 
         self.history_message = ctk.CTkLabel(
-            self,
+            workspace,
             text="",
             font=("Arial", 12, "bold"),
             text_color=MINT
@@ -5166,14 +5912,14 @@ class RaiderTrainerApp(ctk.CTk):
         self.history_message.pack(pady=(2, 2))
 
         self.history_scroll = ctk.CTkScrollableFrame(
-            self,
+            workspace,
             fg_color="transparent"
         )
         self.history_scroll.pack(
             fill="both",
             expand=True,
-            padx=50,
-            pady=(4, 25)
+            padx=36,
+            pady=(4, 24)
         )
 
         self.render_history_list()
@@ -6188,7 +6934,8 @@ class RaiderTrainerApp(ctk.CTk):
                 "role": selected_role,
                 "locked": False,
                 "attempts": 0,
-                "must_change_password": bool(force_reset_var.get())
+                "must_change_password": bool(force_reset_var.get()),
+                "weekly_goal": 3
             }
             self.save_users()
             self.log_admin_action(
