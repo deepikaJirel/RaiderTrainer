@@ -7,7 +7,6 @@ import easyocr
 from PIL import Image, ImageTk
 from pathlib import Path
 from datetime import datetime
-import random
 import string
 import json
 import re
@@ -1763,8 +1762,11 @@ class RaiderTrainerApp(ctk.CTk):
         self.stop_pose_tracking()
         self.screen_token += 1
 
+        self.unbind("<Return>")
+        self.unbind("<Escape>")
+
         for widget in self.winfo_children():
-             widget.destroy()
+            widget.destroy()
 
     def on_closing(self):
         self.close_scanner(cancelled=False)
@@ -1828,6 +1830,79 @@ class RaiderTrainerApp(ctk.CTk):
             font=("Arial", 14, "bold")
         )
 
+    def password_field(
+        self,
+        parent,
+        placeholder,
+        width=330,
+        height=46,
+        pady=8,
+        on_submit=None
+    ):
+        row = ctk.CTkFrame(
+            parent,
+            width=width,
+            height=height,
+            fg_color=CARD_LIGHT,
+            corner_radius=10,
+            border_width=1,
+            border_color=BORDER
+        )
+        row.pack(pady=pady)
+        row.pack_propagate(False)
+
+        entry = ctk.CTkEntry(
+            row,
+            placeholder_text=placeholder,
+            show="*",
+            height=height - 4,
+            fg_color="transparent",
+            border_width=0,
+            text_color=WHITE
+        )
+        entry.pack(
+            side="left",
+            fill="both",
+            expand=True,
+            padx=(10, 4)
+        )
+
+        if on_submit is not None:
+            entry.bind(
+                "<Return>",
+                lambda event: on_submit()
+            )
+
+        state = {"visible": False}
+
+        def toggle_visibility():
+            state["visible"] = not state["visible"]
+            entry.configure(
+                show="" if state["visible"] else "*"
+            )
+            toggle_btn.configure(
+                text="HIDE" if state["visible"] else "SHOW",
+                text_color=MINT if state["visible"] else GRAY
+            )
+
+        toggle_btn = ctk.CTkButton(
+            row,
+            text="SHOW",
+            command=toggle_visibility,
+            width=58,
+            height=height - 12,
+            corner_radius=8,
+            fg_color=CARD,
+            hover_color="#29342F",
+            text_color=GRAY,
+            font=("Arial", 11, "bold")
+        )
+        toggle_btn.pack(
+            side="right",
+            padx=(0, 6)
+        )
+
+        return entry
 
     def card(self, parent):
 
@@ -1909,6 +1984,11 @@ class RaiderTrainerApp(ctk.CTk):
     def show_welcome(self):
 
         self.clear_screen()
+
+        self.bind(
+            "<Return>",
+            lambda event: self.show_login()
+        )
 
         main = ctk.CTkFrame(
             self,
@@ -2055,6 +2135,11 @@ class RaiderTrainerApp(ctk.CTk):
             self.show_welcome
         )
 
+        self.bind(
+            "<Escape>",
+            lambda event: self.show_welcome()
+        )
+
 
         container = ctk.CTkFrame(
             self,
@@ -2124,25 +2209,20 @@ class RaiderTrainerApp(ctk.CTk):
         )
 
         self.username_entry.pack(pady=8)
-
-
-        self.password_entry = ctk.CTkEntry(
-
-            login_card,
-
-            placeholder_text="Password",
-
-            show="*",
-
-            width=330,
-            height=46,
-
-            fg_color=CARD_LIGHT,
-
-            border_color=BORDER
+        self.username_entry.bind(
+            "<Return>",
+            lambda event: self.password_entry.focus_set()
         )
 
-        self.password_entry.pack(pady=8)
+
+        self.password_entry = self.password_field(
+            login_card,
+            placeholder="Password",
+            width=330,
+            height=46,
+            pady=8,
+            on_submit=self.login
+        )
 
 
         self.login_message = ctk.CTkLabel(
@@ -2197,6 +2277,8 @@ class RaiderTrainerApp(ctk.CTk):
         )
 
         create_button.pack(pady=5)
+
+        self.after(50, self.username_entry.focus_set)
 
 
 
@@ -2305,6 +2387,11 @@ class RaiderTrainerApp(ctk.CTk):
             self.show_login
         )
 
+        self.bind(
+            "<Escape>",
+            lambda event: self.show_login()
+        )
+
 
         container = ctk.CTkFrame(
             self,
@@ -2372,44 +2459,36 @@ class RaiderTrainerApp(ctk.CTk):
             width=350,
             height=45,
 
-            fg_color=CARD_LIGHT
+            fg_color=CARD_LIGHT,
+
+            border_color=BORDER
         )
 
         self.new_username.pack(pady=7)
-
-
-        self.new_password = ctk.CTkEntry(
-
-            create_card,
-
-            placeholder_text="Password",
-
-            show="*",
-
-            width=350,
-            height=45,
-
-            fg_color=CARD_LIGHT
+        self.new_username.bind(
+            "<Return>",
+            lambda event: self.new_password.focus_set()
         )
 
-        self.new_password.pack(pady=7)
 
-
-        self.confirm_password = ctk.CTkEntry(
-
+        self.new_password = self.password_field(
             create_card,
-
-            placeholder_text="Confirm Password",
-
-            show="*",
-
+            placeholder="Password",
             width=350,
             height=45,
-
-            fg_color=CARD_LIGHT
+            pady=7,
+            on_submit=lambda: self.confirm_password.focus_set()
         )
 
-        self.confirm_password.pack(pady=7)
+
+        self.confirm_password = self.password_field(
+            create_card,
+            placeholder="Confirm Password",
+            width=350,
+            height=45,
+            pady=7,
+            on_submit=self.create_account
+        )
 
 
         self.create_message = ctk.CTkLabel(
@@ -2437,6 +2516,8 @@ class RaiderTrainerApp(ctk.CTk):
             width=350
 
         ).pack(pady=10)
+
+        self.after(50, self.new_username.focus_set)
 
 
     def password_valid(self, password):
@@ -2540,10 +2621,18 @@ class RaiderTrainerApp(ctk.CTk):
                 "Password Reset Required",
                 self.show_login
             )
+            self.bind(
+                "<Escape>",
+                lambda event: self.show_login()
+            )
         else:
             self.top_bar(
                 "Change Password",
                 self.show_dashboard
+            )
+            self.bind(
+                "<Escape>",
+                lambda event: self.show_dashboard()
             )
 
         card = self.card(self)
@@ -2584,44 +2673,32 @@ class RaiderTrainerApp(ctk.CTk):
             justify="center"
         ).pack(pady=(0, 20))
 
-        self.current_pw_entry = ctk.CTkEntry(
+        self.current_pw_entry = self.password_field(
             card,
-            placeholder_text="Current / Temporary Password",
-            show="*",
+            placeholder="Current / Temporary Password",
             width=360,
             height=44,
-            corner_radius=10,
-            fg_color=CARD_LIGHT,
-            border_color=BORDER,
-            text_color=WHITE
+            pady=8,
+            on_submit=lambda: self.new_pw_entry.focus_set()
         )
-        self.current_pw_entry.pack(pady=8)
 
-        self.new_pw_entry = ctk.CTkEntry(
+        self.new_pw_entry = self.password_field(
             card,
-            placeholder_text="New Password (8+ chars, upper, lower, number, symbol)",
-            show="*",
+            placeholder="New Password (8+ chars, upper, lower, number, symbol)",
             width=360,
             height=44,
-            corner_radius=10,
-            fg_color=CARD_LIGHT,
-            border_color=BORDER,
-            text_color=WHITE
+            pady=8,
+            on_submit=lambda: self.confirm_pw_entry.focus_set()
         )
-        self.new_pw_entry.pack(pady=8)
 
-        self.confirm_pw_entry = ctk.CTkEntry(
+        self.confirm_pw_entry = self.password_field(
             card,
-            placeholder_text="Confirm New Password",
-            show="*",
+            placeholder="Confirm New Password",
             width=360,
             height=44,
-            corner_radius=10,
-            fg_color=CARD_LIGHT,
-            border_color=BORDER,
-            text_color=WHITE
+            pady=8,
+            on_submit=self.update_user_password
         )
-        self.confirm_pw_entry.pack(pady=8)
 
         self.change_pw_message = ctk.CTkLabel(
             card,
@@ -2641,6 +2718,8 @@ class RaiderTrainerApp(ctk.CTk):
             width=260,
             color=GREEN
         ).pack(pady=(4, 16))
+
+        self.after(50, self.current_pw_entry.focus_set)
 
     def update_user_password(self):
         username = self.current_user
