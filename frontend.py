@@ -96,6 +96,8 @@ class RaiderTrainerApp(ctk.CTk):
         # Lazy-load EasyOCR when the dumbbell scanner is opened
         self.ocr_reader = None
         self.camera_feed = None
+        self.selected_camera_index = 0
+        self.mirror_camera = True
 
         self.logo = self.load_logo()
 
@@ -545,8 +547,13 @@ class RaiderTrainerApp(ctk.CTk):
                     text_color=SUCCESS
                 )
 
+        available_cameras = self.detect_available_cameras()
+        if self.selected_camera_index not in available_cameras:
+            self.selected_camera_index = available_cameras[0]
+        camera_options = [f"Camera {idx}" for idx in available_cameras]
+
         self.scanner_feed = cv2.VideoCapture(
-            0,
+            self.selected_camera_index,
             cv2.CAP_DSHOW
         )
 
@@ -573,7 +580,7 @@ class RaiderTrainerApp(ctk.CTk):
 
         self.scanner_window = ctk.CTkToplevel(self)
         self.scanner_window.title("Dumbbell Weight Scanner")
-        self.scanner_window.geometry("680x655")
+        self.scanner_window.geometry("680x695")
         self.scanner_window.resizable(False, False)
         self.scanner_window.configure(fg_color=BG)
         self.scanner_window.transient(self)
@@ -624,7 +631,68 @@ class RaiderTrainerApp(ctk.CTk):
             font=("Arial", 13),
             text_color=GRAY,
             justify="center"
-        ).pack(pady=(0, 10))
+        ).pack(pady=(0, 8))
+
+        cam_controls = ctk.CTkFrame(
+            self.scanner_window,
+            fg_color="transparent"
+        )
+        cam_controls.pack(pady=(0, 8))
+
+        ctk.CTkLabel(
+            cam_controls,
+            text="Camera:",
+            font=("Arial", 12, "bold"),
+            text_color=GRAY
+        ).pack(side="left", padx=(0, 8))
+
+        def switch_scanner_camera(choice):
+            try:
+                new_idx = int(str(choice).split()[-1])
+            except ValueError:
+                new_idx = 0
+
+            if new_idx == self.selected_camera_index:
+                return
+
+            self.selected_camera_index = new_idx
+            if self.scanner_feed is not None:
+                self.scanner_feed.release()
+
+            self.scanner_feed = cv2.VideoCapture(
+                self.selected_camera_index,
+                cv2.CAP_DSHOW
+            )
+            if self.scanner_feed.isOpened():
+                self.scanner_feed.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+                self.scanner_feed.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+                self.scanner_status_label.configure(
+                    text=f"Switched to Camera {new_idx}.",
+                    text_color=MINT
+                )
+            else:
+                self.scanner_status_label.configure(
+                    text=f"Could not open Camera {new_idx}.",
+                    text_color=RED
+                )
+
+        scanner_cam_menu = ctk.CTkOptionMenu(
+            cam_controls,
+            values=camera_options,
+            command=switch_scanner_camera,
+            width=140,
+            height=32,
+            corner_radius=8,
+            fg_color=CARD_LIGHT,
+            button_color=GREEN,
+            button_hover_color=GREEN_HOVER,
+            dropdown_fg_color=CARD,
+            dropdown_hover_color=CARD_LIGHT,
+            text_color=WHITE,
+            font=("Arial", 12, "bold")
+        )
+        scanner_cam_menu.set(f"Camera {self.selected_camera_index}")
+        scanner_cam_menu.pack(side="left")
 
         preview_card = self.card(self.scanner_window)
         preview_card.pack(padx=25, pady=(0, 8))
@@ -890,6 +958,43 @@ class RaiderTrainerApp(ctk.CTk):
 
         return angle
 
+    def detect_available_cameras(self, max_indices=4):
+        available = []
+        for idx in range(max_indices):
+            cap = cv2.VideoCapture(idx, cv2.CAP_DSHOW)
+            if cap is not None and cap.isOpened():
+                available.append(idx)
+            if cap is not None:
+                cap.release()
+        return available if available else [0]
+
+    def on_camera_selected(self, choice):
+        try:
+            new_index = int(str(choice).split()[-1])
+        except ValueError:
+            new_index = 0
+
+        if new_index == self.selected_camera_index:
+            return
+
+        self.selected_camera_index = new_index
+
+        if self.pose_tracking_active:
+            self.stop_pose_tracking(update_ui=False)
+            self.start_pose_tracking()
+
+    def toggle_mirror_camera(self):
+        self.mirror_camera = not self.mirror_camera
+        if (
+            getattr(self, "mirror_toggle_btn", None) is not None
+            and self.mirror_toggle_btn.winfo_exists()
+        ):
+            self.mirror_toggle_btn.configure(
+                text=f"MIRROR: {'ON' if self.mirror_camera else 'OFF'}",
+                fg_color="#183A2D" if self.mirror_camera else CARD_LIGHT,
+                text_color=MINT if self.mirror_camera else GRAY
+            )
+
 
     def toggle_pose_tracking(self):
         if self.pose_tracking_active:
@@ -922,7 +1027,7 @@ class RaiderTrainerApp(ctk.CTk):
                 self.pose_model = YOLO("yolov8n-pose.pt")
 
             self.camera_feed = cv2.VideoCapture(
-                0,
+                self.selected_camera_index,
                 cv2.CAP_DSHOW
             )
 
@@ -1091,6 +1196,9 @@ class RaiderTrainerApp(ctk.CTk):
         if not success:
             self.stop_pose_tracking(update_ui=True)
             return
+
+        if self.mirror_camera:
+            frame = cv2.flip(frame, 1)
 
         # Run YOLO pose detection
         results = self.pose_model(frame, verbose=False)
@@ -3717,6 +3825,11 @@ class RaiderTrainerApp(ctk.CTk):
             self.show_dashboard
         )
 
+        available_cameras = self.detect_available_cameras()
+        if self.selected_camera_index not in available_cameras:
+            self.selected_camera_index = available_cameras[0]
+        camera_options = [f"Camera {idx}" for idx in available_cameras]
+
 
         main = ctk.CTkFrame(
             self,
@@ -3749,7 +3862,7 @@ class RaiderTrainerApp(ctk.CTk):
         camera_header.pack(
             fill="x",
             padx=25,
-            pady=(20, 10)
+            pady=(18, 10)
         )
 
         ctk.CTkLabel(
@@ -3766,6 +3879,40 @@ class RaiderTrainerApp(ctk.CTk):
             text_color=GRAY
         )
         self.camera_badge.pack(side="right")
+
+        self.mirror_toggle_btn = ctk.CTkButton(
+            camera_header,
+            text=f"MIRROR: {'ON' if self.mirror_camera else 'OFF'}",
+            command=self.toggle_mirror_camera,
+            width=105,
+            height=32,
+            corner_radius=8,
+            fg_color="#183A2D" if self.mirror_camera else CARD_LIGHT,
+            hover_color="#29342F",
+            border_width=1,
+            border_color=BORDER,
+            text_color=MINT if self.mirror_camera else GRAY,
+            font=("Arial", 11, "bold")
+        )
+        self.mirror_toggle_btn.pack(side="right", padx=(0, 12))
+
+        self.camera_selector = ctk.CTkOptionMenu(
+            camera_header,
+            values=camera_options,
+            command=self.on_camera_selected,
+            width=125,
+            height=32,
+            corner_radius=8,
+            fg_color=CARD_LIGHT,
+            button_color=GREEN,
+            button_hover_color=GREEN_HOVER,
+            dropdown_fg_color=CARD,
+            dropdown_hover_color=CARD_LIGHT,
+            text_color=WHITE,
+            font=("Arial", 11, "bold")
+        )
+        self.camera_selector.set(f"Camera {self.selected_camera_index}")
+        self.camera_selector.pack(side="right", padx=(0, 8))
 
 
         camera_box = ctk.CTkFrame(
