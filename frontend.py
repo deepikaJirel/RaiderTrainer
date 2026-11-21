@@ -900,7 +900,8 @@ class RaiderTrainerApp(ctk.CTk):
     def start_pose_tracking(self):
         if self.workout["exercise"] not in (
             "Bicep Curl",
-            "Shoulder Press"
+            "Shoulder Press",
+            "Lateral Raise"
         ):
             self.form_status.configure(
                 text="POSE TRACKING NOT CONFIGURED",
@@ -974,8 +975,13 @@ class RaiderTrainerApp(ctk.CTk):
             )
 
             if getattr(self, "pose_feedback_label", None) is not None:
+                framing_hint = (
+                    "Step back so hips, shoulders & wrists are visible."
+                    if self.workout["exercise"] == "Lateral Raise"
+                    else "Step back so shoulders, elbows & wrists are visible."
+                )
                 self.pose_feedback_label.configure(
-                    text="Step back so shoulders, elbows & wrists are visible.",
+                    text=framing_hint,
                     text_color=MINT
                 )
 
@@ -1088,7 +1094,8 @@ class RaiderTrainerApp(ctk.CTk):
 
         # Run YOLO pose detection
         results = self.pose_model(frame, verbose=False)
-        arms_visible = False
+        body_visible = False
+        exercise = self.workout.get("exercise", "")
 
         if results and results[0].keypoints is not None:
             keypoints = results[0].keypoints.xy
@@ -1100,23 +1107,35 @@ class RaiderTrainerApp(ctk.CTk):
                 left_shoulder = points[5]
                 left_elbow = points[7]
                 left_wrist = points[9]
+                left_hip = points[11]
 
                 right_shoulder = points[6]
                 right_elbow = points[8]
                 right_wrist = points[10]
+                right_hip = points[12]
 
-                # Require shoulders, elbows, and wrists to be visible in frame
-                required = points[[5, 6, 7, 8, 9, 10]]
+                if exercise == "Lateral Raise":
+                    required = points[[5, 6, 9, 10, 11, 12]]
+                else:
+                    required = points[[5, 6, 7, 8, 9, 10]]
 
                 if (required > 0).all():
-                    arms_visible = True
-                    left_angle = self.calculate_angle(
-                        left_shoulder, left_elbow, left_wrist
-                    )
+                    body_visible = True
 
-                    right_angle = self.calculate_angle(
-                        right_shoulder, right_elbow, right_wrist
-                    )
+                    if exercise == "Lateral Raise":
+                        left_angle = self.calculate_angle(
+                            left_hip, left_shoulder, left_wrist
+                        )
+                        right_angle = self.calculate_angle(
+                            right_hip, right_shoulder, right_wrist
+                        )
+                    else:
+                        left_angle = self.calculate_angle(
+                            left_shoulder, left_elbow, left_wrist
+                        )
+                        right_angle = self.calculate_angle(
+                            right_shoulder, right_elbow, right_wrist
+                        )
 
                     if getattr(self, "pose_feedback_label", None) is not None:
                         self.pose_feedback_label.configure(
@@ -1134,11 +1153,16 @@ class RaiderTrainerApp(ctk.CTk):
             frame = results[0].plot()
 
         if (
-            not arms_visible
+            not body_visible
             and getattr(self, "pose_feedback_label", None) is not None
         ):
+            missing_msg = (
+                "Hips or wrists out of frame — step back so waist-to-head shows."
+                if exercise == "Lateral Raise"
+                else "Arms out of frame — step back so elbows & wrists show."
+            )
             self.pose_feedback_label.configure(
-                text="Arms out of frame — step back so elbows & wrists show.",
+                text=missing_msg,
                 text_color=ORANGE
             )
 
@@ -1246,6 +1270,44 @@ class RaiderTrainerApp(ctk.CTk):
                     elif (
                         self.lowest_left_angle >= 145
                         and self.lowest_right_angle >= 145
+                    ):
+                        status = "intermediate"
+
+                    else:
+                        status = "wrong"
+
+                    self.pose_state = "down"
+
+                    self.lowest_left_angle = 0
+                    self.lowest_right_angle = 0
+
+                    self.rep_completed(status)
+
+        elif self.workout["exercise"] == "Lateral Raise":
+            if self.pose_state == "down":
+                if left_angle > 35 and right_angle > 35:
+                    self.pose_state = "up"
+                    self.lowest_left_angle = left_angle
+                    self.lowest_right_angle = right_angle
+
+            elif self.pose_state == "up":
+                self.lowest_left_angle = max(
+                    self.lowest_left_angle, left_angle
+                )
+                self.lowest_right_angle = max(
+                    self.lowest_right_angle, right_angle
+                )
+
+                if left_angle < 25 and right_angle < 25:
+                    if (
+                        self.lowest_left_angle >= 75
+                        and self.lowest_right_angle >= 75
+                    ):
+                        status = "correct"
+
+                    elif (
+                        self.lowest_left_angle >= 55
+                        and self.lowest_right_angle >= 55
                     ):
                         status = "intermediate"
 
@@ -1439,6 +1501,7 @@ class RaiderTrainerApp(ctk.CTk):
             )
             badge_bg = "#4C3D22"
             badge_color = ORANGE
+            headline_text = "WORKOUT SUMMARY"
             subtitle_text = (
                 f"Finished {completed_sets_count} of {target_sets} full sets "
                 f"({total_done}/{planned_reps} reps, {completion_pct}% completion)."
@@ -1447,6 +1510,7 @@ class RaiderTrainerApp(ctk.CTk):
             badge_text = "FULL WORKOUT COMPLETED"
             badge_bg = "#183A2D"
             badge_color = SUCCESS
+            headline_text = "WORKOUT COMPLETE"
             subtitle_text = (
                 f"Great job! All {target_sets} sets and {planned_reps} reps "
                 f"were completed."
@@ -1757,6 +1821,12 @@ class RaiderTrainerApp(ctk.CTk):
                     "Several reps did not reach full range of motion. Lower the "
                     "dumbbells until your arms are nearly straight (>150°) and curl "
                     "all the way up (≤30°) without swinging your elbows."
+                )
+            elif exercise == "Lateral Raise":
+                coaching_tip = (
+                    "Several reps stopped below shoulder height. Raise both arms "
+                    "smoothly out to your sides until they reach parallel (≥75° "
+                    "abduction) and lower with control back to your sides (<25°)."
                 )
             else:
                 coaching_tip = (
@@ -2914,6 +2984,27 @@ class RaiderTrainerApp(ctk.CTk):
         )
 
 
+        history_header_btn = ctk.CTkButton(
+            right_header,
+            text="Workout History",
+            command=self.show_history,
+            width=155,
+            height=42,
+            corner_radius=10,
+            fg_color=CARD_LIGHT,
+            hover_color="#29342F",
+            border_width=1,
+            border_color=BORDER,
+            text_color=WHITE,
+            font=("Arial", 13, "bold")
+        )
+
+        history_header_btn.pack(
+            side="left",
+            padx=(0, 10)
+        )
+
+
         change_pw_btn = ctk.CTkButton(
             right_header,
             text="Change Password",
@@ -3071,11 +3162,11 @@ class RaiderTrainerApp(ctk.CTk):
                 GREEN
             ),
             (
-                "WORKOUT HISTORY",
-                "Review past workout logs, rep breakdowns, completion status, and form scores.",
-                "VIEW HISTORY",
-                self.show_history,
-                CARD_LIGHT
+                "LATERAL RAISE",
+                "Configure weight, sets, and reps, then launch live AI shoulder abduction tracking.",
+                "START LATERAL RAISE",
+                lambda: self.show_workout_setup("Lateral Raise"),
+                GREEN
             )
         ]
 
@@ -3460,6 +3551,10 @@ class RaiderTrainerApp(ctk.CTk):
     # CORRECT FORM PAGE
     # =====================================================
 
+    # =====================================================
+    # CORRECT FORM PAGE
+    # =====================================================
+
     def show_correct_form(self):
 
         self.clear_screen()
@@ -3474,7 +3569,7 @@ class RaiderTrainerApp(ctk.CTk):
 
         form_card.configure(
             width=800,
-            height=520
+            height=620
         )
 
         form_card.pack(
@@ -3501,7 +3596,7 @@ class RaiderTrainerApp(ctk.CTk):
                 "into a locked position.\n\n"
                 "7. Stop if you experience pain or "
                 "unusual discomfort."
-        )
+            )
 
         elif exercise == "Bicep Curl":
 
@@ -3519,13 +3614,28 @@ class RaiderTrainerApp(ctk.CTk):
                 "unusual discomfort."
             )
 
+        elif exercise == "Lateral Raise":
+
+            title = "LATERAL RAISE"
+
+            instructions = (
+                "BEFORE YOU BEGIN\n\n"
+                "1. Stand tall facing the camera with feet shoulder-width apart.\n\n"
+                "2. Keep your hips, shoulders, and wrists visible in frame.\n\n"
+                "3. Maintain a slight, comfortable bend in your elbows.\n\n"
+                "4. Raise both arms out to your sides until parallel with the floor.\n\n"
+                "5. Avoid shrugging your shoulders or swinging your torso.\n\n"
+                "6. Lower the weights slowly back to your sides with control.\n\n"
+                "7. Stop if you experience shoulder pinching or discomfort."
+            )
+
         else:
             title = exercise.upper()
 
             instructions = (
                 "Review your exercise technique before "
                 "starting your workout."
-        )
+            )
 
 
         ctk.CTkLabel(
@@ -3539,9 +3649,8 @@ class RaiderTrainerApp(ctk.CTk):
             text_color=WHITE
 
         ).pack(
-            pady=(25, 10)
+            pady=(25, 8)
         )
-
 
 
         ctk.CTkLabel(
@@ -3555,7 +3664,7 @@ class RaiderTrainerApp(ctk.CTk):
             text_color=GRAY,
 
         ).pack(
-            pady=(0,15)
+            pady=(0, 12)
         )
 
         ctk.CTkLabel(
@@ -3565,7 +3674,7 @@ class RaiderTrainerApp(ctk.CTk):
             text_color=GRAY,
             justify="left",
             wraplength=680
-        ).pack(pady=10)
+        ).pack(pady=8)
 
         ctk.CTkLabel(
             form_card,
@@ -3577,7 +3686,7 @@ class RaiderTrainerApp(ctk.CTk):
             font=("Arial", 11),
             text_color=GRAY,
             wraplength=680
-        ).pack(pady=5)
+        ).pack(pady=(8, 4))
 
 
         self.button(
@@ -3590,8 +3699,8 @@ class RaiderTrainerApp(ctk.CTk):
 
             width=260
 
-            ).pack(
-                pady=20
+        ).pack(
+            pady=18
         )
 
 
