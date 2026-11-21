@@ -100,8 +100,14 @@ class RaiderTrainerApp(ctk.CTk):
             / "admin_audit.json"
         )
 
+        self.routines_file = (
+            self.data_dir
+            / "routines.json"
+        )
+
         self.users = self.load_users()
         self.history = self.load_exercise_history()
+        self.routines = self.load_routines()
 
         self.workout = {}
 
@@ -182,6 +188,74 @@ class RaiderTrainerApp(ctk.CTk):
             ),
             "rep_feedback": rep_feedback
         }
+
+    def normalize_routine_record(self, record):
+        if not isinstance(record, dict):
+            record = {}
+
+        exercise = str(record.get("exercise", "Bicep Curl"))
+        if exercise not in ("Bicep Curl", "Shoulder Press", "Lateral Raise"):
+            exercise = "Bicep Curl"
+
+        return {
+            "id": str(record.get("id", secrets.token_hex(8))),
+            "username": str(record.get("username", "unknown")),
+            "name": str(record.get("name", "Custom Preset")).strip() or "Custom Preset",
+            "exercise": exercise,
+            "weight": str(record.get("weight", "10 lb")),
+            "reps": max(1, int(record.get("reps", 10))),
+            "rest": max(1, int(record.get("rest", 30))),
+            "sets": max(1, int(record.get("sets", 3))),
+            "created_at": str(
+                record.get("created_at", datetime.now().strftime("%m/%d/%Y"))
+            )
+        }
+
+    def load_routines(self):
+        self.routines_file.parent.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+        if not self.routines_file.exists():
+            with open(self.routines_file, "w", encoding="utf-8") as file:
+                json.dump({"routines": []}, file, indent=4)
+            return []
+
+        try:
+            with open(self.routines_file, "r", encoding="utf-8") as file:
+                data = json.load(file)
+
+            raw_routines = data.get("routines", [])
+            if not isinstance(raw_routines, list):
+                raise ValueError("Invalid routines schema")
+
+            normalized = [
+                self.normalize_routine_record(item)
+                for item in raw_routines
+            ]
+            if normalized != raw_routines:
+                with open(self.routines_file, "w", encoding="utf-8") as file:
+                    json.dump({"routines": normalized}, file, indent=4)
+            return normalized
+
+        except (json.JSONDecodeError, OSError, ValueError):
+            with open(self.routines_file, "w", encoding="utf-8") as file:
+                json.dump({"routines": []}, file, indent=4)
+            return []
+
+    def save_routines(self):
+        self.routines_file.parent.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+        with open(self.routines_file, "w", encoding="utf-8") as file:
+            json.dump(
+                {"routines": self.routines},
+                file,
+                indent=4
+            )
 
     def load_users(self):
         self.users_file.parent.mkdir(
@@ -3421,6 +3495,26 @@ class RaiderTrainerApp(ctk.CTk):
         )
 
 
+        routines_header_btn = ctk.CTkButton(
+            right_header,
+            text="Saved Routines",
+            command=self.show_routines,
+            width=150,
+            height=42,
+            corner_radius=10,
+            fg_color=CARD_LIGHT,
+            hover_color="#29342F",
+            border_width=1,
+            border_color=BORDER,
+            text_color=MINT,
+            font=("Arial", 13, "bold")
+        )
+
+        routines_header_btn.pack(
+            side="left",
+            padx=(0, 10)
+        )
+
         history_header_btn = ctk.CTkButton(
             right_header,
             text="Workout History",
@@ -3669,7 +3763,8 @@ class RaiderTrainerApp(ctk.CTk):
 
     def show_workout_setup(
         self,
-        exercise
+        exercise,
+        preset=None
     ):
 
         self.clear_screen()
@@ -3684,12 +3779,12 @@ class RaiderTrainerApp(ctk.CTk):
 
         setup_card.configure(
             width=700,
-            height=650
+            height=705
         )
 
         setup_card.pack(
             expand=True,
-            pady=10
+            pady=6
         )
 
         setup_card.pack_propagate(False)
@@ -3701,12 +3796,12 @@ class RaiderTrainerApp(ctk.CTk):
 
             text=exercise.upper(),
 
-            font=("Arial", 30, "bold"),
+            font=("Arial", 28, "bold"),
 
             text_color=WHITE
 
         ).pack(
-            pady=(15, 3)
+            pady=(14, 2)
         )
 
 
@@ -3714,14 +3809,14 @@ class RaiderTrainerApp(ctk.CTk):
 
             setup_card,
 
-            text="Configure your workout",
+            text="Configure your workout or save a reusable preset",
 
             text_color=GRAY,
 
-            font=("Arial", 14)
+            font=("Arial", 13)
 
         ).pack(
-            pady=(0, 10)
+            pady=(0, 8)
         )
 
 
@@ -3735,23 +3830,29 @@ class RaiderTrainerApp(ctk.CTk):
 
         ).pack()
 
-        self.detected_weight = None
+        self.detected_weight = (
+            preset.get("weight") if isinstance(preset, dict) else None
+        )
 
 
         self.weight_label = ctk.CTkLabel(
 
             setup_card,
 
-            text="No weight Detected",
+            text=(
+                self.detected_weight
+                if self.detected_weight
+                else "No weight Detected"
+            ),
 
             width=320,
-            height=45,
+            height=42,
 
             fg_color=CARD_LIGHT,
 
             corner_radius=10,
 
-            text_color=GRAY,
+            text_color=SUCCESS if self.detected_weight else GRAY,
 
             font=("Arial", 14, "bold")
         )
@@ -3770,7 +3871,7 @@ class RaiderTrainerApp(ctk.CTk):
 
             width=320
         ).pack(
-            pady=(0, 8)
+            pady=(0, 6)
         )
 
 
@@ -3778,13 +3879,13 @@ class RaiderTrainerApp(ctk.CTk):
             setup_card,
             fg_color="transparent"
         )
-        manual_row.pack(pady=(2, 10))
+        manual_row.pack(pady=(2, 8))
 
         self.manual_weight_entry = ctk.CTkEntry(
             manual_row,
             placeholder_text="Or enter weight",
             width=135,
-            height=40,
+            height=38,
             fg_color=CARD_LIGHT,
             border_color=BORDER
         )
@@ -3798,7 +3899,7 @@ class RaiderTrainerApp(ctk.CTk):
             manual_row,
             values=["lb", "kg"],
             width=95,
-            height=40,
+            height=38,
             fg_color=CARD_LIGHT,
             selected_color=GREEN,
             selected_hover_color=GREEN_HOVER,
@@ -3806,7 +3907,12 @@ class RaiderTrainerApp(ctk.CTk):
             unselected_hover_color="#29342F",
             text_color=WHITE
         )
-        self.weight_unit_selector.set("lb")
+        default_unit = (
+            self.detected_weight.split()[-1]
+            if self.detected_weight and len(self.detected_weight.split()) > 1
+            else "lb"
+        )
+        self.weight_unit_selector.set(default_unit)
         self.weight_unit_selector.pack(side="left", padx=(0, 6))
 
         set_weight_btn = ctk.CTkButton(
@@ -3814,7 +3920,7 @@ class RaiderTrainerApp(ctk.CTk):
             text="SET",
             command=self.apply_manual_weight,
             width=78,
-            height=40,
+            height=38,
             corner_radius=10,
             fg_color=GREEN,
             hover_color=GREEN_HOVER,
@@ -3827,34 +3933,74 @@ class RaiderTrainerApp(ctk.CTk):
         self.reps = self.number_entry(
             setup_card,
             "Repetitions",
-            "10"
+            str(preset.get("reps", 10)) if isinstance(preset, dict) else "10"
         )
 
 
         self.rest = self.number_entry(
             setup_card,
             "Rest Time (seconds)",
-            "30"
+            str(preset.get("rest", 30)) if isinstance(preset, dict) else "30"
         )
 
 
         self.sets = self.number_entry(
             setup_card,
             "Sets",
-            "3"
+            str(preset.get("sets", 3)) if isinstance(preset, dict) else "3"
         )
+
+
+        # Save Routine Preset Row
+        preset_row = ctk.CTkFrame(
+            setup_card,
+            fg_color="transparent"
+        )
+        preset_row.pack(pady=(2, 6))
+
+        self.preset_name_entry = ctk.CTkEntry(
+            preset_row,
+            placeholder_text="Preset name (e.g., Heavy Curl Day)",
+            width=210,
+            height=38,
+            fg_color=CARD_LIGHT,
+            border_color=BORDER
+        )
+        if isinstance(preset, dict) and preset.get("name"):
+            self.preset_name_entry.insert(0, preset["name"])
+        self.preset_name_entry.pack(side="left", padx=(0, 6))
+
+        save_preset_btn = ctk.CTkButton(
+            preset_row,
+            text="SAVE PRESET",
+            command=lambda: self.save_routine_preset(exercise),
+            width=104,
+            height=38,
+            corner_radius=10,
+            fg_color=CARD_LIGHT,
+            hover_color="#29342F",
+            border_width=1,
+            border_color=GREEN,
+            text_color=MINT,
+            font=("Arial", 12, "bold")
+        )
+        save_preset_btn.pack(side="left")
 
 
         self.setup_message = ctk.CTkLabel(
 
             setup_card,
 
-            text="",
+            text=(
+                f"Loaded preset: {preset['name']}"
+                if isinstance(preset, dict) and preset.get("name")
+                else ""
+            ),
 
-            text_color=RED
+            text_color=MINT if isinstance(preset, dict) else RED
         )
 
-        self.setup_message.pack()
+        self.setup_message.pack(pady=(2, 2))
 
 
         self.button(
@@ -3869,7 +4015,7 @@ class RaiderTrainerApp(ctk.CTk):
             width=320
 
         ).pack(
-            pady=8
+            pady=6
         )
 
 
@@ -3916,6 +4062,78 @@ class RaiderTrainerApp(ctk.CTk):
 
 
         return entry
+
+    def save_routine_preset(self, exercise):
+        preset_name = self.preset_name_entry.get().strip()
+        if not preset_name:
+            self.setup_message.configure(
+                text="Enter a name for your routine preset first.",
+                text_color=RED
+            )
+            return
+
+        if len(preset_name) > 40:
+            self.setup_message.configure(
+                text="Preset name must be 40 characters or fewer.",
+                text_color=RED
+            )
+            return
+
+        try:
+            reps = int(self.reps.get())
+            rest = int(self.rest.get())
+            sets = int(self.sets.get())
+            if reps < 1 or rest < 1 or sets < 1:
+                raise ValueError
+        except ValueError:
+            self.setup_message.configure(
+                text="Enter valid workout numbers before saving preset.",
+                text_color=RED
+            )
+            return
+
+        if self.detected_weight is None:
+            self.setup_message.configure(
+                text="Scan or enter a weight before saving preset.",
+                text_color=RED
+            )
+            return
+
+        # Overwrite if user already has a preset with the same name
+        existing = next(
+            (
+                item for item in self.routines
+                if item.get("username") == self.current_user
+                and item.get("name", "").lower() == preset_name.lower()
+            ),
+            None
+        )
+
+        if existing is not None:
+            existing["exercise"] = exercise
+            existing["weight"] = self.detected_weight
+            existing["reps"] = reps
+            existing["rest"] = rest
+            existing["sets"] = sets
+            existing["created_at"] = datetime.now().strftime("%m/%d/%Y")
+        else:
+            self.routines.append({
+                "id": secrets.token_hex(8),
+                "username": self.current_user,
+                "name": preset_name,
+                "exercise": exercise,
+                "weight": self.detected_weight,
+                "reps": reps,
+                "rest": rest,
+                "sets": sets,
+                "created_at": datetime.now().strftime("%m/%d/%Y")
+            })
+
+        self.save_routines()
+        self.setup_message.configure(
+            text=f"Saved preset '{preset_name}' to routines.",
+            text_color=SUCCESS
+        )
 
 
     def save_setup(
@@ -4970,6 +5188,221 @@ class RaiderTrainerApp(ctk.CTk):
             self.save_exercise_history()
 
         self.show_workout_completed()
+
+
+    # =====================================================
+    # SAVED ROUTINES / PRESETS
+    # =====================================================
+
+    def show_routines(self):
+        self.clear_screen()
+
+        self.top_bar(
+            "Saved Workout Routines",
+            self.show_dashboard
+        )
+
+        self.routines_message = ctk.CTkLabel(
+            self,
+            text="",
+            font=("Arial", 13, "bold"),
+            text_color=MINT
+        )
+        self.routines_message.pack(pady=(2, 4))
+
+        scroll = ctk.CTkScrollableFrame(
+            self,
+            fg_color="transparent"
+        )
+        scroll.pack(
+            fill="both",
+            expand=True,
+            padx=50,
+            pady=(6, 25)
+        )
+
+        user_routines = [
+            routine for routine in self.routines
+            if routine.get("username") == self.current_user
+        ]
+
+        if not user_routines:
+            empty_card = self.card(scroll)
+            empty_card.pack(fill="x", pady=20)
+
+            ctk.CTkLabel(
+                empty_card,
+                text="NO SAVED ROUTINES YET",
+                font=("Arial", 18, "bold"),
+                text_color=WHITE
+            ).pack(pady=(28, 6))
+
+            ctk.CTkLabel(
+                empty_card,
+                text=(
+                    "Configure any exercise on the Dashboard and click SAVE PRESET\n"
+                    "to store reusable weight, set, rep, and rest templates here."
+                ),
+                font=("Arial", 13),
+                text_color=GRAY,
+                justify="center"
+            ).pack(pady=(0, 20))
+
+            self.button(
+                empty_card,
+                "GO TO DASHBOARD",
+                self.show_dashboard,
+                width=220,
+                color=GREEN
+            ).pack(pady=(0, 28))
+            return
+
+        for routine in reversed(user_routines):
+            r_card = self.card(scroll)
+            r_card.pack(
+                fill="x",
+                pady=8
+            )
+
+            left = ctk.CTkFrame(
+                r_card,
+                fg_color="transparent"
+            )
+            left.pack(
+                side="left",
+                padx=22,
+                pady=16
+            )
+
+            title_row = ctk.CTkFrame(
+                left,
+                fg_color="transparent"
+            )
+            title_row.pack(anchor="w")
+
+            ctk.CTkLabel(
+                title_row,
+                text=routine["name"],
+                font=("Arial", 18, "bold"),
+                text_color=WHITE
+            ).pack(side="left")
+
+            ctk.CTkLabel(
+                title_row,
+                text=f"  {routine['exercise'].upper()}  ",
+                height=24,
+                corner_radius=6,
+                fg_color="#183A2D",
+                text_color=MINT,
+                font=("Arial", 10, "bold")
+            ).pack(side="left", padx=(10, 0))
+
+            summary = (
+                f"{routine['weight']}  •  "
+                f"{routine['sets']} sets × {routine['reps']} reps  •  "
+                f"{routine['rest']}s rest  •  "
+                f"Saved {routine.get('created_at', '')}"
+            )
+            ctk.CTkLabel(
+                left,
+                text=summary,
+                font=("Arial", 13),
+                text_color=GRAY
+            ).pack(anchor="w", pady=(5, 0))
+
+            actions = ctk.CTkFrame(
+                r_card,
+                fg_color="transparent"
+            )
+            actions.pack(
+                side="right",
+                padx=20,
+                pady=16
+            )
+
+            ctk.CTkButton(
+                actions,
+                text="EDIT",
+                command=lambda r=routine: self.show_workout_setup(
+                    r["exercise"],
+                    preset=r
+                ),
+                width=82,
+                height=38,
+                corner_radius=10,
+                fg_color=CARD_LIGHT,
+                hover_color="#29342F",
+                border_width=1,
+                border_color=BORDER,
+                text_color=WHITE,
+                font=("Arial", 12, "bold")
+            ).pack(side="left", padx=5)
+
+            ctk.CTkButton(
+                actions,
+                text="DELETE",
+                command=lambda rid=routine["id"]: self.delete_routine_preset(rid),
+                width=88,
+                height=38,
+                corner_radius=10,
+                fg_color="#3D1F23",
+                hover_color="#542A30",
+                text_color=RED,
+                font=("Arial", 12, "bold")
+            ).pack(side="left", padx=5)
+
+            ctk.CTkButton(
+                actions,
+                text="START",
+                command=lambda r=routine: self.launch_routine_preset(r),
+                width=115,
+                height=38,
+                corner_radius=10,
+                fg_color=GREEN,
+                hover_color=GREEN_HOVER,
+                text_color=WHITE,
+                font=("Arial", 12, "bold")
+            ).pack(side="left", padx=(5, 0))
+
+    def launch_routine_preset(self, routine):
+        self.detected_weight = routine["weight"]
+        self.workout = {
+            "exercise": routine["exercise"],
+            "weight": routine["weight"],
+            "reps": int(routine["reps"]),
+            "rest": int(routine["rest"]),
+            "sets": int(routine["sets"]),
+            "current_rep": 0,
+            "current_set": 1,
+            "correct": 0,
+            "intermediate": 0,
+            "wrong": 0,
+            "set_correct": 0,
+            "set_intermediate": 0,
+            "set_wrong": 0,
+            "rep_feedback": [],
+            "completed": False,
+            "sets_skipped": 0,
+            "ended_early": False,
+            "start_time": time.time()
+        }
+        self.show_correct_form()
+
+    def delete_routine_preset(self, routine_id):
+        self.routines = [
+            r for r in self.routines
+            if r.get("id") != routine_id
+        ]
+        self.save_routines()
+        self.show_routines()
+        if (
+            getattr(self, "routines_message", None) is not None
+            and self.routines_message.winfo_exists()
+        ):
+            self.routines_message.configure(
+                text="Deleted routine preset.",
+                text_color=RED
+            )
     
     # =====================================================
     # HISTORY
