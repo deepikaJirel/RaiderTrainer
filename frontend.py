@@ -8,6 +8,7 @@ from PIL import Image, ImageTk
 from pathlib import Path
 from datetime import datetime
 import string
+import csv
 import json
 import re
 import hashlib
@@ -5430,47 +5431,287 @@ class RaiderTrainerApp(ctk.CTk):
             self.show_dashboard
         )
 
-
-        scroll = ctk.CTkScrollableFrame(
+        # Filter, Sort & CSV Export Toolbar
+        toolbar = ctk.CTkFrame(
             self,
             fg_color="transparent"
         )
+        toolbar.pack(
+            fill="x",
+            padx=50,
+            pady=(6, 4)
+        )
 
-        scroll.pack(
+        ctk.CTkLabel(
+            toolbar,
+            text="Exercise:",
+            font=("Arial", 12, "bold"),
+            text_color=GRAY
+        ).pack(side="left", padx=(0, 6))
+
+        self.history_exercise_menu = ctk.CTkOptionMenu(
+            toolbar,
+            values=[
+                "All Exercises",
+                "Bicep Curl",
+                "Shoulder Press",
+                "Lateral Raise"
+            ],
+            command=lambda _: self.render_history_list(),
+            width=155,
+            height=36,
+            corner_radius=8,
+            fg_color=CARD_LIGHT,
+            button_color=GREEN,
+            button_hover_color=GREEN_HOVER,
+            dropdown_fg_color=CARD,
+            dropdown_hover_color=CARD_LIGHT,
+            text_color=WHITE,
+            font=("Arial", 12, "bold")
+        )
+        self.history_exercise_menu.set(
+            getattr(self, "_saved_hist_exercise", "All Exercises")
+        )
+        self.history_exercise_menu.pack(side="left", padx=(0, 14))
+
+        ctk.CTkLabel(
+            toolbar,
+            text="Status:",
+            font=("Arial", 12, "bold"),
+            text_color=GRAY
+        ).pack(side="left", padx=(0, 6))
+
+        self.history_status_menu = ctk.CTkOptionMenu(
+            toolbar,
+            values=[
+                "All Statuses",
+                "Completed",
+                "Ended Early",
+                "Skipped / Partial"
+            ],
+            command=lambda _: self.render_history_list(),
+            width=155,
+            height=36,
+            corner_radius=8,
+            fg_color=CARD_LIGHT,
+            button_color=GREEN,
+            button_hover_color=GREEN_HOVER,
+            dropdown_fg_color=CARD,
+            dropdown_hover_color=CARD_LIGHT,
+            text_color=WHITE,
+            font=("Arial", 12, "bold")
+        )
+        self.history_status_menu.set(
+            getattr(self, "_saved_hist_status", "All Statuses")
+        )
+        self.history_status_menu.pack(side="left", padx=(0, 14))
+
+        ctk.CTkLabel(
+            toolbar,
+            text="Sort:",
+            font=("Arial", 12, "bold"),
+            text_color=GRAY
+        ).pack(side="left", padx=(0, 6))
+
+        self.history_sort_menu = ctk.CTkOptionMenu(
+            toolbar,
+            values=[
+                "Newest First",
+                "Oldest First",
+                "Highest Form Score",
+                "Highest Volume"
+            ],
+            command=lambda _: self.render_history_list(),
+            width=165,
+            height=36,
+            corner_radius=8,
+            fg_color=CARD_LIGHT,
+            button_color=GREEN,
+            button_hover_color=GREEN_HOVER,
+            dropdown_fg_color=CARD,
+            dropdown_hover_color=CARD_LIGHT,
+            text_color=WHITE,
+            font=("Arial", 12, "bold")
+        )
+        self.history_sort_menu.set(
+            getattr(self, "_saved_hist_sort", "Newest First")
+        )
+        self.history_sort_menu.pack(side="left")
+
+        export_csv_btn = ctk.CTkButton(
+            toolbar,
+            text="EXPORT CSV",
+            command=self.export_history_csv,
+            width=130,
+            height=36,
+            corner_radius=8,
+            fg_color=CARD_LIGHT,
+            hover_color="#29342F",
+            border_width=1,
+            border_color=GREEN,
+            text_color=MINT,
+            font=("Arial", 12, "bold")
+        )
+        export_csv_btn.pack(side="right")
+
+        self.history_message = ctk.CTkLabel(
+            self,
+            text="",
+            font=("Arial", 12, "bold"),
+            text_color=MINT
+        )
+        self.history_message.pack(pady=(2, 2))
+
+        self.history_scroll = ctk.CTkScrollableFrame(
+            self,
+            fg_color="transparent"
+        )
+        self.history_scroll.pack(
             fill="both",
             expand=True,
             padx=50,
-            pady=25
+            pady=(4, 25)
         )
 
+        self.render_history_list()
 
-        user_history = [
-            workout for workout in self.history
-            if workout.get("username") == self.current_user
+    def get_filtered_sorted_history(self):
+        exercise_filter = (
+            self.history_exercise_menu.get()
+            if getattr(self, "history_exercise_menu", None) is not None
+            else "All Exercises"
+        )
+        status_filter = (
+            self.history_status_menu.get()
+            if getattr(self, "history_status_menu", None) is not None
+            else "All Statuses"
+        )
+        sort_mode = (
+            self.history_sort_menu.get()
+            if getattr(self, "history_sort_menu", None) is not None
+            else "Newest First"
+        )
+
+        self._saved_hist_exercise = exercise_filter
+        self._saved_hist_status = status_filter
+        self._saved_hist_sort = sort_mode
+
+        user_records = [
+            w for w in self.history
+            if w.get("username") == self.current_user
         ]
 
-        if not user_history:
+        filtered = []
+        for w in user_records:
+            if (
+                exercise_filter != "All Exercises"
+                and w.get("exercise") != exercise_filter
+            ):
+                continue
+
+            is_early = bool(w.get("ended_early", False))
+            skipped = int(w.get("sets_skipped", 0))
+            is_comp = bool(w.get("completed", True))
+
+            if status_filter == "Completed" and (
+                is_early or skipped > 0 or not is_comp
+            ):
+                continue
+            elif status_filter == "Ended Early" and not is_early:
+                continue
+            elif status_filter == "Skipped / Partial" and (
+                is_early or (skipped == 0 and is_comp)
+            ):
+                continue
+
+            filtered.append(w)
+
+        def calc_score(rec):
+            c = int(rec.get("correct", 0))
+            i = int(rec.get("intermediate", 0))
+            wr = int(rec.get("wrong", 0))
+            tot = c + i + wr
+            return ((c + 0.5 * i) / tot) * 100 if tot > 0 else 0.0
+
+        def calc_volume_lb(rec):
+            c = int(rec.get("correct", 0))
+            i = int(rec.get("intermediate", 0))
+            wr = int(rec.get("wrong", 0))
+            tot = c + i + wr
+            parts = str(rec.get("weight", "0 lb")).split()
+            try:
+                val = float(parts[0])
+            except (ValueError, IndexError):
+                val = 0.0
+            unit = parts[1].lower() if len(parts) > 1 else "lb"
+            if unit == "kg":
+                val *= 2.20462
+            return val * tot
+
+        if sort_mode == "Newest First":
+            filtered = list(reversed(filtered))
+        elif sort_mode == "Highest Form Score":
+            filtered = sorted(
+                filtered,
+                key=calc_score,
+                reverse=True
+            )
+        elif sort_mode == "Highest Volume":
+            filtered = sorted(
+                filtered,
+                key=calc_volume_lb,
+                reverse=True
+            )
+
+        return filtered
+
+    def render_history_list(self):
+        if (
+            getattr(self, "history_scroll", None) is None
+            or not self.history_scroll.winfo_exists()
+        ):
+            return
+
+        for child in self.history_scroll.winfo_children():
+            child.destroy()
+
+        all_user_workouts = [
+            w for w in self.history
+            if w.get("username") == self.current_user
+        ]
+
+        if not all_user_workouts:
             ctk.CTkLabel(
-                scroll,
+                self.history_scroll,
                 text="No workouts yet. Complete a workout to see your history.",
                 font=("Arial", 15),
                 text_color=GRAY
             ).pack(pady=40)
-
             return
 
+        records = self.get_filtered_sorted_history()
+
+        if not records:
+            ctk.CTkLabel(
+                self.history_scroll,
+                text="No workouts match the selected filter criteria.",
+                font=("Arial", 14),
+                text_color=GRAY
+            ).pack(pady=40)
+            return
 
         ctk.CTkLabel(
-            scroll,
-            text="Click any workout card or VIEW DETAILS to inspect full set-by-set analytics.",
+            self.history_scroll,
+            text=(
+                f"Showing {len(records)} of {len(all_user_workouts)} workout(s)  •  "
+                "Click any card or VIEW DETAILS for full analytics."
+            ),
             font=("Arial", 12),
             text_color=GRAY
         ).pack(anchor="w", pady=(0, 8))
 
-
-        for workout in reversed(user_history):
-
-            history_card = self.card(scroll)
+        for workout in records:
+            history_card = self.card(self.history_scroll)
             history_card.pack(
                 fill="x",
                 pady=8
@@ -5566,7 +5807,6 @@ class RaiderTrainerApp(ctk.CTk):
                 pady=(0, 16)
             )
 
-            # Make the card and its labels clickable with hover highlight
             def bind_card_click(card_widget, widgets, record):
                 def on_enter(_event):
                     card_widget.configure(border_color=GREEN)
@@ -5588,6 +5828,106 @@ class RaiderTrainerApp(ctk.CTk):
                 [hist_top, title_lbl, badge_lbl, details_lbl],
                 workout
             )
+
+    def export_history_csv(self):
+        records = self.get_filtered_sorted_history()
+        if not records:
+            if (
+                getattr(self, "history_message", None) is not None
+                and self.history_message.winfo_exists()
+            ):
+                self.history_message.configure(
+                    text="No workout records available to export.",
+                    text_color=RED
+                )
+            return
+
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        default_name = f"raidertrainer_{self.current_user}_{timestamp}.csv"
+
+        save_path = filedialog.asksaveasfilename(
+            title="Export Workout History as CSV",
+            defaultextension=".csv",
+            initialfile=default_name,
+            filetypes=[("CSV Files", "*.csv")]
+        )
+        if not save_path:
+            return
+
+        try:
+            with open(save_path, "w", newline="", encoding="utf-8") as csv_file:
+                writer = csv.writer(csv_file)
+                writer.writerow([
+                    "Date",
+                    "Username",
+                    "Exercise",
+                    "Weight",
+                    "Sets",
+                    "Target Reps / Set",
+                    "Rest (s)",
+                    "Correct Reps",
+                    "Intermediate Reps",
+                    "Wrong Reps",
+                    "Total Reps Completed",
+                    "Form Score (%)",
+                    "Duration (s)",
+                    "Status"
+                ])
+
+                for w in records:
+                    c = int(w.get("correct", 0))
+                    i = int(w.get("intermediate", 0))
+                    wr = int(w.get("wrong", 0))
+                    tot = c + i + wr
+                    score = (
+                        round(((c + 0.5 * i) / tot) * 100)
+                        if tot > 0
+                        else 0
+                    )
+
+                    if w.get("ended_early"):
+                        status_txt = "Ended Early"
+                    elif int(w.get("sets_skipped", 0)) > 0:
+                        status_txt = f"{w['sets_skipped']} Set(s) Skipped"
+                    elif w.get("completed", True):
+                        status_txt = "Completed"
+                    else:
+                        status_txt = "Incomplete"
+
+                    writer.writerow([
+                        w.get("date", ""),
+                        w.get("username", ""),
+                        w.get("exercise", ""),
+                        w.get("weight", ""),
+                        w.get("sets", 1),
+                        w.get("reps", 1),
+                        w.get("rest", 30),
+                        c,
+                        i,
+                        wr,
+                        tot,
+                        score,
+                        w.get("duration_seconds", 0),
+                        status_txt
+                    ])
+
+            if (
+                getattr(self, "history_message", None) is not None
+                and self.history_message.winfo_exists()
+            ):
+                self.history_message.configure(
+                    text=f"Exported {len(records)} workout(s) to {Path(save_path).name}.",
+                    text_color=SUCCESS
+                )
+        except OSError as error:
+            if (
+                getattr(self, "history_message", None) is not None
+                and self.history_message.winfo_exists()
+            ):
+                self.history_message.configure(
+                    text=f"CSV export failed: {error}",
+                    text_color=RED
+                )
 
     def open_history_workout_detail(self, workout_record):
         self.workout = self.normalize_workout_record(workout_record)
