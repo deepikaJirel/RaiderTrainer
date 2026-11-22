@@ -45,14 +45,14 @@ def _compute_rom_progress(exercise_name, left_angle, right_angle):
     if is_flex:
         span = max(1.0, start_ref - corr)
         rom_pct = (start_ref - active_angle) / span
-        in_correct = (left_angle <= corr and right_angle <= corr)
-        in_inter = (left_angle <= inter and right_angle <= inter)
+        in_correct = (left_angle <= corr or right_angle <= corr)
+        in_inter = (left_angle <= inter or right_angle <= inter)
         inter_tick = max(0.05, min(0.95, (start_ref - inter) / span))
     else:
         span = max(1.0, corr - start_ref)
         rom_pct = (active_angle - start_ref) / span
-        in_correct = (left_angle >= corr and right_angle >= corr)
-        in_inter = (left_angle >= inter and right_angle >= inter)
+        in_correct = (left_angle >= corr or right_angle >= corr)
+        in_inter = (left_angle >= inter or right_angle >= inter)
         inter_tick = max(0.05, min(0.95, (inter - start_ref) / span))
 
     rom_pct = max(0.0, min(1.0, rom_pct))
@@ -228,7 +228,7 @@ def _draw_mini_form_reference(frame, exercise_name, body_profile):
 
     is_peak = rep_alpha >= 0.90
     props = compute_body_proportions(body_profile)
-    joints, live_angle, _, _ = compute_skeleton_3d(exercise_name, rep_alpha, props)
+    joints, live_angle, _, _, _ = compute_skeleton_3d(exercise_name, rep_alpha, props)
 
     yaw = -45.0 if exercise_name in ("Bicep Curl", "Hammer Curl", "Front Raise", "Squat") else 0.0
     cx = x0 + box_w * 0.50
@@ -300,15 +300,18 @@ def render_biomechanical_hud(
     if show_mini_ref:
         _draw_mini_form_reference(annotated, exercise_name, body_profile or {})
 
-    if points is None or left_angle is None or right_angle is None:
+    if points is None or (left_angle is None and right_angle is None):
         return annotated
+
+    eff_left = left_angle if left_angle is not None else right_angle
+    eff_right = right_angle if right_angle is not None else left_angle
 
     cfg = EXERCISES.get(exercise_name, {})
     is_flex = cfg.get("angle_direction") == "flexion"
     corr = float(cfg.get("correct_threshold", 60))
 
-    left_hit = (left_angle <= corr) if is_flex else (left_angle >= corr)
-    right_hit = (right_angle <= corr) if is_flex else (right_angle >= corr)
+    left_hit = (eff_left <= corr) if is_flex else (eff_left >= corr)
+    right_hit = (eff_right <= corr) if is_flex else (eff_right >= corr)
 
     left_trip, right_trip = _get_joint_triplets(exercise_name)
 
@@ -316,6 +319,8 @@ def render_biomechanical_hud(
         (left_trip, left_angle, left_hit),
         (right_trip, right_angle, right_hit),
     ):
+        if angle_val is None:
+            continue
         i1, i2, i3 = triplet
         pts = [points[i1], points[i2], points[i3]]
         if not all(pt[0] > 0 and pt[1] > 0 for pt in pts):
@@ -346,7 +351,7 @@ def render_biomechanical_hud(
             cv2.circle(annotated, pt, 3, BGR_WHITE, -1, cv2.LINE_AA)
 
     rom_pct, in_correct, in_inter, inter_tick = _compute_rom_progress(
-        exercise_name, left_angle, right_angle
+        exercise_name, eff_left, eff_right
     )
     _draw_rom_gauge(annotated, rom_pct, in_correct, in_inter, inter_tick)
 

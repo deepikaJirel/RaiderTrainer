@@ -2,9 +2,11 @@ import customtkinter as ctk
 import math
 import time
 from ultralytics import YOLO
+import sys
+import threading
 import cv2
 import easyocr
-from PIL import Image
+from PIL import Image, ImageTk
 from pathlib import Path
 from datetime import datetime, timedelta
 import string
@@ -18,16 +20,17 @@ from core.exercises import (
     EXERCISES,
     EXERCISE_NAMES,
     calculate_angle,
+    compute_desk_squat_pseudo_angle,
     compute_exercise_angles,
+    enhance_frame_for_pose,
     evaluate_framing,
     evaluate_form_cue,
+    validate_exercise_form_gate,
 )
 from core.audio_engine import play_cue
 from core.storage import DataStore
 from core.mannequin_3d import render_mannequin_3d
 from core.hud_overlay import render_biomechanical_hud
-
-
 # =========================================================
 # RAIDERTRAINER COLORS
 # =========================================================
@@ -58,6 +61,7 @@ BORDER = "#2A3731"
 # MAIN APPLICATION
 # =========================================================
 
+
 class RaiderTrainerApp(ctk.CTk):
 
     def __init__(self):
@@ -82,7 +86,8 @@ class RaiderTrainerApp(ctk.CTk):
         self.calibration_required_sec = 2.0
         # Used to stop old timers when switching screens
         self.screen_token = 0
-
+        self.tracking_token = 0
+        
         self.data_dir = (
             Path(__file__).resolve().parent
             / "data"
@@ -101,16 +106,68 @@ class RaiderTrainerApp(ctk.CTk):
 
         # Lazy-load EasyOCR when the dumbbell scanner is opened
         self.ocr_reader = None
+        self.detected_weight = None
+        self.scanner_window = None
+        self.scanner_active = False
         self.camera_feed = None
         self.selected_camera_index = 0
         self.available_cameras = None
         self.mirror_camera = True
+        self.preferred_tracking_view = "AUTO"
+        self.preferred_arm_mode = "2 ARMS"
+        self.active_tracking_side = "BOTH"
+        self.view_helper_label = None
         self.audio_cues_enabled = True
         self.show_mini_form_ref = True
 
         self.logo = self.load_logo()
 
         self.show_welcome()
+
+    def _resolve_model_view_and_arm(self):
+        """Translate user-facing LEFT/RIGHT choices into image-space coordinates when mirrored."""
+        pref = self.preferred_tracking_view
+        arm = getattr(self, "preferred_arm_mode", "2 ARMS")
+        if self.mirror_camera:
+            view_swap = {"LEFT SIDE": "RIGHT SIDE", "RIGHT SIDE": "LEFT SIDE"}
+            arm_swap = {"LEFT ARM": "RIGHT ARM", "RIGHT ARM": "LEFT ARM"}
+            pref = view_swap.get(pref, pref)
+            arm = arm_swap.get(arm, arm)
+        return pref, arm
+
+    def _reset_active_rep_state(self):
+        """Clear in-progress rep state, smoothing buffers, and form-violation counters."""
+        exercise_name = self.workout.get("exercise", "") if hasattr(self, "workout") else ""
+        cfg = EXERCISES.get(exercise_name)
+        init_peak = cfg["initial_peak"] if cfg else 180
+
+        self.pose_state = "down"
+        self.trigger_streak = 0
+        self.reset_streak = 0
+        self.rep_form_violations = 0
+        self.smoothed_active_angle = None
+        self.smoothed_left_angle = None
+        self.smoothed_right_angle = None
+        self.peak_active_angle = init_peak
+        self.lowest_left_angle = init_peak
+        self.lowest_right_angle = init_peak
+        self.rep_start_time = None
+        self.rep_peak_time = None
+        self.rep_eccentric_start_time = None
+
+    def _format_display_tracking_mode(self, mode):
+        """Keep on-screen LEFT/RIGHT badges aligned with the user's anatomical side when mirrored."""
+        if self.mirror_camera and isinstance(mode, str):
+            if "LEFT SIDE" in mode:
+                mode = mode.replace("LEFT SIDE", "RIGHT SIDE")
+            elif "RIGHT SIDE" in mode:
+                mode = mode.replace("RIGHT SIDE", "LEFT SIDE")
+
+            if "1-ARM (L)" in mode:
+                mode = mode.replace("1-ARM (L)", "1-ARM (R)")
+            elif "1-ARM (R)" in mode:
+                mode = mode.replace("1-ARM (R)", "1-ARM (L)")
+        return mode
 
     # =====================================================
     # STORAGE & SECURITY DELEGATES
@@ -417,13 +474,13 @@ class RaiderTrainerApp(ctk.CTk):
             self.selected_camera_index = available_cameras[0]
         camera_options = [f"Camera {idx}" for idx in available_cameras]
 
-        self.scanner_feed = cv2.VideoCapture(
-            self.selected_camera_index,
-            cv2.CAP_DSHOW
+        self.scanner_feed = self._open_camera_capture(  # <-- UPDATED
+            self.selected_camera_index
         )
 
-        if not self.scanner_feed.isOpened():
-            self.scanner_feed.release()
+        if self.scanner_feed is None or not self.scanner_feed.isOpened():
+            if self.scanner_feed is not None:
+                self.scanner_feed.release()
             self.scanner_feed = None
             self.setup_message.configure(
                 text="Could not open camera.",
@@ -524,11 +581,10 @@ class RaiderTrainerApp(ctk.CTk):
             if self.scanner_feed is not None:
                 self.scanner_feed.release()
 
-            self.scanner_feed = cv2.VideoCapture(
-                self.selected_camera_index,
-                cv2.CAP_DSHOW
+            self.scanner_feed = self._open_camera_capture(  # <-- UPDATED
+                self.selected_camera_index
             )
-            if self.scanner_feed.isOpened():
+            if self.scanner_feed is not None and self.scanner_feed.isOpened():
                 self.scanner_feed.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
                 self.scanner_feed.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
                 self.scanner_status_label.configure(
@@ -815,21 +871,28 @@ class RaiderTrainerApp(ctk.CTk):
     def calculate_angle(self, point1, point2, point3):
         return calculate_angle(point1, point2, point3)
 
-    def detect_available_cameras(self, max_indices=4, probe_hardware=False):
-        if not probe_hardware:
-            if getattr(self, "available_cameras", None) is not None:
-                return list(self.available_cameras)
-            return list(range(max_indices))
+    @staticmethod
+    def _open_camera_capture(index):
+        if sys.platform.startswith("win"):
+            cap = cv2.VideoCapture(index, cv2.CAP_DSHOW)
+            if cap is not None and cap.isOpened():
+                return cap
+            if cap is not None:
+                cap.release()
+        return cv2.VideoCapture(index)
 
+    def detect_available_cameras(self, max_indices=4):
         available = []
         for idx in range(max_indices):
-            cap = cv2.VideoCapture(idx, cv2.CAP_DSHOW)
+            cap = self._open_camera_capture(idx)
             if cap is not None and cap.isOpened():
                 available.append(idx)
             if cap is not None:
                 cap.release()
 
         self.available_cameras = available if available else [0]
+        if self.selected_camera_index not in self.available_cameras:
+            self.selected_camera_index = self.available_cameras[0]
         return list(self.available_cameras)
 
     def on_camera_selected(self, choice):
@@ -847,8 +910,86 @@ class RaiderTrainerApp(ctk.CTk):
             self.stop_pose_tracking(update_ui=False)
             self.start_pose_tracking()
 
+    def get_view_mirror_helper_text(self):
+        view = getattr(self, "preferred_tracking_view", "AUTO")
+        arm_mode = getattr(self, "preferred_arm_mode", "2 ARMS")
+        mirrored = getattr(self, "mirror_camera", True)
+
+        if mirrored:
+            mirror_note = (
+                "Mirror ON (selfie): Left limb = LEFT of video; Right limb = RIGHT of video."
+            )
+        else:
+            mirror_note = (
+                "Mirror OFF (raw): Left limb = RIGHT of video; Right limb = LEFT of video."
+            )
+
+        return f"View: {view}  |  Dumbbells: {arm_mode}  •  {mirror_note}"
+
+    def set_preferred_tracking_view(self, selected_label):
+        mapping = {
+            "AUTO": "AUTO",
+            "FRONT": "FRONT",
+            "LEFT": "LEFT SIDE",
+            "RIGHT": "RIGHT SIDE",
+        }
+        self.preferred_tracking_view = mapping.get(selected_label, "AUTO")
+
+        # Reset posture calibration & in-flight rep state so the newly selected view locks cleanly
+        self.calibration_passed = False
+        self.calibration_hold_start = None
+        self.rest_angle_samples = []
+        self.rest_squat_y_samples = []
+        self.calibrated_rest_angle = None
+        self.calibrated_squat_y = None
+        self._reset_active_rep_state()
+
+        if (
+            getattr(self, "view_helper_label", None) is not None
+            and self.view_helper_label.winfo_exists()
+        ):
+            self.view_helper_label.configure(text=self.get_view_mirror_helper_text())
+
+    def set_preferred_arm_mode(self, selected_label):
+        mapping = {
+            "2 ARMS": "2 ARMS",
+            "1 ARM": "1 ARM (AUTO)",
+            "LEFT": "LEFT ARM",
+            "RIGHT": "RIGHT ARM",
+        }
+        self.preferred_arm_mode = mapping.get(selected_label, "2 ARMS")
+
+        # Reset calibration & active rep state cleanly when switching dumbbell/arm mode
+        self.calibration_passed = False
+        self.calibration_hold_start = None
+        self.rest_angle_samples = []
+        self.rest_squat_y_samples = []
+        self.calibrated_rest_angle = None
+        self.calibrated_squat_y = None
+        self._reset_active_rep_state()
+
+        if (
+            getattr(self, "view_helper_label", None) is not None
+            and self.view_helper_label.winfo_exists()
+        ):
+            self.view_helper_label.configure(text=self.get_view_mirror_helper_text())
+
     def toggle_mirror_camera(self):
         self.mirror_camera = not self.mirror_camera
+
+        # Prevent a phantom rep if mirror is toggled mid-set while tracking a single side/arm
+        if self.pose_tracking_active and (
+            self.preferred_tracking_view in ("LEFT SIDE", "RIGHT SIDE")
+            or getattr(self, "preferred_arm_mode", "2 ARMS") in ("LEFT ARM", "RIGHT ARM")
+        ):
+            self.calibration_passed = False
+            self.calibration_hold_start = None
+            self.rest_angle_samples = []
+            self.rest_squat_y_samples = []
+            self.calibrated_rest_angle = None
+            self.calibrated_squat_y = None
+            self._reset_active_rep_state()
+
         if (
             getattr(self, "mirror_toggle_btn", None) is not None
             and self.mirror_toggle_btn.winfo_exists()
@@ -858,6 +999,11 @@ class RaiderTrainerApp(ctk.CTk):
                 fg_color="#183A2D" if self.mirror_camera else CARD_LIGHT,
                 text_color=MINT if self.mirror_camera else GRAY
             )
+        if (
+            getattr(self, "view_helper_label", None) is not None
+            and self.view_helper_label.winfo_exists()
+        ):
+            self.view_helper_label.configure(text=self.get_view_mirror_helper_text())
 
     def toggle_audio_cues(self):
         self.audio_cues_enabled = not self.audio_cues_enabled
@@ -884,14 +1030,23 @@ class RaiderTrainerApp(ctk.CTk):
         exercise,
         points,
         left_angle,
-        right_angle
+        right_angle,
+        tracking_mode="AUTO",
+        active_angle=None,
+        confs=None,
+        active_side="BOTH",
     ):
+        """Delegate live coaching cues to core.exercises.evaluate_form_cue."""
         return evaluate_form_cue(
             exercise,
             points,
             left_angle,
             right_angle,
-            self.pose_state
+            self.pose_state,
+            tracking_mode=tracking_mode,
+            active_angle=active_angle,
+            confs=confs,
+            active_side=active_side,
         )
 
     def toggle_pose_tracking(self):
@@ -901,7 +1056,13 @@ class RaiderTrainerApp(ctk.CTk):
             self.start_pose_tracking()
 
     def evaluate_framing_calibration(self, result, exercise):
-        return evaluate_framing(result, exercise)
+        model_view, model_arm = self._resolve_model_view_and_arm()
+        return evaluate_framing(
+            result,
+            exercise,
+            preferred_view=model_view,
+            arm_mode=model_arm,
+        )
 
     def start_pose_tracking(self):
         exercise_name = self.workout.get("exercise", "")
@@ -924,12 +1085,14 @@ class RaiderTrainerApp(ctk.CTk):
             if self.pose_model is None:
                 self.pose_model = YOLO("yolov8n-pose.pt")
 
-            self.camera_feed = cv2.VideoCapture(
-                self.selected_camera_index,
-                cv2.CAP_DSHOW
+            self.tracking_token += 1
+            token = self.tracking_token
+
+            self.camera_feed = self._open_camera_capture(
+                self.selected_camera_index
             )
 
-            if not self.camera_feed.isOpened():
+            if self.camera_feed is None or not self.camera_feed.isOpened():
                 self.stop_pose_tracking(update_ui=False)
 
                 self.form_status.configure(
@@ -955,33 +1118,25 @@ class RaiderTrainerApp(ctk.CTk):
             elif self.selected_camera_index not in self.available_cameras:
                 self.available_cameras.append(self.selected_camera_index)
 
-            cfg = EXERCISES[exercise_name]
-            self.pose_state = "down"
-            self.lowest_left_angle = cfg["initial_peak"]
-            self.lowest_right_angle = cfg["initial_peak"]
-            self.tracking_start_time = 0
-            self.rep_start_time = None
-            self.rep_peak_time = None
-            self.rep_eccentric_start_time = None
-            self.last_frame_time = time.time()
-            self.prev_mean_angle = None
-            self.pose_tracking_active = True
+            now = time.time()
+            self._reset_active_rep_state()
+            self.rest_angle_samples = []
+            self.rest_squat_y_samples = []
+            self.calibrated_rest_angle = None
+            self.calibrated_squat_y = None
+            self.body_lost_since = None
+            self.rep_start_angle = None
+            self.tracking_mode = self.preferred_tracking_view
+            self.active_tracking_side = "BOTH"
 
-            is_first_set = (
-                self.workout.get("current_set", 1) == 1
-                and self.workout.get("current_rep", 0) == 0
-            )
-            if is_first_set:
-                self.calibration_passed = False
-                self.calibration_hold_start = None
-                initial_badge = "CALIBRATING FRAMING"
-                initial_hint = cfg["ready_hint"]
-            else:
-                self.calibration_passed = True
-                self.calibration_hold_start = None
-                self.tracking_start_time = time.time()
-                initial_badge = "GET READY (5s)"
-                initial_hint = "Get into starting position for your next set."
+            # Stage 1: 5-second grace period to step back from desk & get in starting position
+            self.position_buffer_until = now + 5.0
+            self.calibration_passed = False
+            self.calibration_hold_start = None
+            self.tracking_start_time = 0
+
+            self.last_frame_time = now
+            self.pose_tracking_active = True
 
             if getattr(self, "track_toggle_btn", None) is not None:
                 self.track_toggle_btn.configure(
@@ -999,18 +1154,18 @@ class RaiderTrainerApp(ctk.CTk):
                 )
 
             self.form_status.configure(
-                text=initial_badge,
+                text="GET IN POSITION (5s)",
                 fg_color="#4C3D22",
                 text_color=ORANGE
             )
 
             if getattr(self, "pose_feedback_label", None) is not None:
                 self.pose_feedback_label.configure(
-                    text=initial_hint,
+                    text=f"[{self.preferred_tracking_view}] Step back into frame and get into starting position...",
                     text_color=MINT
                 )
 
-            self.update_pose_tracking()
+            self.update_pose_tracking(token)
 
         except Exception as error:
             print("Pose tracking error:", error)
@@ -1037,6 +1192,7 @@ class RaiderTrainerApp(ctk.CTk):
                 )
 
     def stop_pose_tracking(self, update_ui=False):
+        self.tracking_token += 1
         self.pose_tracking_active = False
 
         if self.camera_feed is not None:
@@ -1103,181 +1259,360 @@ class RaiderTrainerApp(ctk.CTk):
             )
             self.camera_label.image = blank_photo
 
-    def update_pose_tracking(self):
-        if not self.pose_tracking_active:
+    def update_pose_tracking(self, token=None):
+        if token is None:
+            token = self.tracking_token
+
+        if not self.pose_tracking_active or token != self.tracking_token:
             return
 
         if self.camera_feed is None or not self.camera_feed.isOpened():
             self.stop_pose_tracking(update_ui=True)
             return
 
-        success, frame = self.camera_feed.read()
+        try:
+            success, frame = self.camera_feed.read()
 
-        if not success:
-            self.stop_pose_tracking(update_ui=True)
-            return
+            if not success:
+                self.stop_pose_tracking(update_ui=True)
+                return
 
-        if self.mirror_camera:
-            frame = cv2.flip(frame, 1)
+            if self.mirror_camera:
+                frame = cv2.flip(frame, 1)
 
-        results = self.pose_model(frame, verbose=False)
-        result = results[0] if results else None
-        exercise = self.workout.get("exercise", "")
+            inference_frame = enhance_frame_for_pose(frame)
+            results = self.pose_model(inference_frame, imgsz=320, verbose=False, conf=0.30)
+            result = results[0] if results else None
+            exercise = self.workout.get("exercise", "")
+            cfg = EXERCISES.get(exercise)
+            model_view, model_arm = self._resolve_model_view_and_arm()
 
-        points = None
-        confs = None
-        left_angle = None
-        right_angle = None
+            points = None
+            confs = None
+            left_angle = None
+            right_angle = None
+            active_angle = None
+            tracking_mode = self.preferred_tracking_view
+            active_side = getattr(self, "active_tracking_side", "BOTH")
 
-        if result is not None and result.keypoints is not None and result.keypoints.xy.shape[0] > 0:
-            points = result.keypoints.xy[0].cpu().numpy()
-            if result.keypoints.conf is not None and result.keypoints.conf.shape[0] > 0:
-                confs = result.keypoints.conf[0].cpu().numpy()
+            if result is not None and result.keypoints is not None and result.keypoints.xy.shape[0] > 0:
+                points = result.keypoints.xy[0].cpu().numpy()
+                if result.keypoints.conf is not None and result.keypoints.conf.shape[0] > 0:
+                    confs = result.keypoints.conf[0].cpu().numpy()
 
-        # Phase 1: Pre-set keypoint & framing calibration check
-        if not self.calibration_passed:
-            is_framed, cal_msg = self.evaluate_framing_calibration(
-                result,
-                exercise
-            )
+            now = time.time()
 
-            if points is not None and EXERCISES.get(exercise) is not None:
-                left_angle, right_angle = compute_exercise_angles(exercise, points)
-
-            if is_framed:
-                if self.calibration_hold_start is None:
-                    self.calibration_hold_start = time.time()
-
-                held_sec = time.time() - self.calibration_hold_start
-                pct = min(
-                    100,
-                    int((held_sec / self.calibration_required_sec) * 100)
-                )
-
+            # Stage 1: Positioning buffer (lets user step back from desk before body analysis starts)
+            if now < getattr(self, "position_buffer_until", 0):
+                rem = math.ceil(self.position_buffer_until - now)
+                if points is not None and cfg is not None:
+                    left_angle, right_angle, active_angle, tracking_mode, active_side = compute_exercise_angles(
+                        exercise,
+                        points,
+                        confs=confs,
+                        baseline_squat_y=self.calibrated_squat_y,
+                        preferred_view=model_view,
+                        arm_mode=model_arm,
+                    )
+                    self.active_tracking_side = active_side
                 self.form_status.configure(
-                    text=f"CALIBRATING ({pct}%)",
-                    fg_color="#183A2D",
-                    text_color=SUCCESS
+                    text=f"GET IN POSITION ({rem}s)",
+                    fg_color="#4C3D22",
+                    text_color=ORANGE
                 )
                 if getattr(self, "pose_feedback_label", None) is not None:
+                    hint = cfg["ready_hint"] if cfg else "Step into camera view."
                     self.pose_feedback_label.configure(
-                        text=f"Framing locked — hold steady ({pct}%)...",
-                        text_color=SUCCESS
+                        text=f"[{self.preferred_tracking_view}] Step into starting position ({rem}s) — {hint}",
+                        text_color=MINT
                     )
 
-                if held_sec >= self.calibration_required_sec:
-                    self.calibration_passed = True
-                    self.tracking_start_time = time.time()
-                    self.play_audio_cue("calibration")
+            # Stage 2: Steady posture & framing calibration (2.0s hold in starting stance)
+            elif not self.calibration_passed:
+                is_framed, cal_msg = self.evaluate_framing_calibration(
+                    result,
+                    exercise
+                )
+
+                squat_anchor_y = None
+                if points is not None and cfg is not None:
+                    left_angle, right_angle, active_angle, tracking_mode, active_side = compute_exercise_angles(
+                        exercise,
+                        points,
+                        confs=confs,
+                        baseline_squat_y=None,
+                        preferred_view=model_view,
+                        arm_mode=model_arm,
+                    )
+                    self.active_tracking_side = active_side
+                    if exercise == "Squat":
+                        _, squat_anchor_y, _ = compute_desk_squat_pseudo_angle(points, confs)
+
+                if is_framed and active_angle is not None:
+                    if self.rest_angle_samples:
+                        recent_mid = sorted(self.rest_angle_samples)[len(self.rest_angle_samples) // 2]
+                        if abs(active_angle - recent_mid) > 14.0:
+                            self.calibration_hold_start = now
+                            self.rest_angle_samples = [active_angle]
+                            self.rest_squat_y_samples = [squat_anchor_y] if squat_anchor_y is not None else []
+                        else:
+                            self.rest_angle_samples.append(active_angle)
+                            if squat_anchor_y is not None:
+                                self.rest_squat_y_samples.append(squat_anchor_y)
+                    else:
+                        self.calibration_hold_start = now
+                        self.rest_angle_samples = [active_angle]
+                        self.rest_squat_y_samples = [squat_anchor_y] if squat_anchor_y is not None else []
+
+                    held_sec = now - (self.calibration_hold_start or now)
+                    req_sec = 2.0
+                    pct = min(100, int((held_sec / req_sec) * 100))
+                    display_mode = self._format_display_tracking_mode(tracking_mode)
+
                     self.form_status.configure(
-                        text="GET READY (5s)",
+                        text=f"CALIBRATING ({pct}%)",
+                        fg_color="#183A2D",
+                        text_color=SUCCESS
+                    )
+                    if getattr(self, "pose_feedback_label", None) is not None:
+                        self.pose_feedback_label.configure(
+                            text=f"[{display_mode}] Hold starting posture steady ({pct}%)...",
+                            text_color=SUCCESS
+                        )
+
+                    if held_sec >= req_sec and len(self.rest_angle_samples) >= 3:
+                        sorted_s = sorted(self.rest_angle_samples)
+                        self.calibrated_rest_angle = sorted_s[len(sorted_s) // 2]
+                        if self.rest_squat_y_samples:
+                            sorted_y = sorted(self.rest_squat_y_samples)
+                            self.calibrated_squat_y = sorted_y[len(sorted_y) // 2]
+                        self.calibration_passed = True
+                        self.tracking_start_time = now
+                        self.play_audio_cue("calibration")
+                        self.form_status.configure(
+                            text="GET READY (3s)",
+                            fg_color="#4C3D22",
+                            text_color=ORANGE
+                        )
+                        if getattr(self, "pose_feedback_label", None) is not None:
+                            self.pose_feedback_label.configure(
+                                text=f"[{display_mode}] Posture locked! Begin on GO...",
+                                text_color=MINT
+                            )
+                else:
+                    self.calibration_hold_start = None
+                    self.rest_angle_samples = []
+                    self.rest_squat_y_samples = []
+                    self.form_status.configure(
+                        text="CALIBRATING FRAMING",
                         fg_color="#4C3D22",
                         text_color=ORANGE
                     )
                     if getattr(self, "pose_feedback_label", None) is not None:
                         self.pose_feedback_label.configure(
-                            text="Calibration complete! Get into starting position.",
-                            text_color=MINT
+                            text=cal_msg,
+                            text_color=ORANGE
                         )
+
+            # Stage 3: Active rep angle tracking
             else:
-                self.calibration_hold_start = None
-                self.form_status.configure(
-                    text="CALIBRATING FRAMING",
-                    fg_color="#4C3D22",
-                    text_color=ORANGE
-                )
-                if getattr(self, "pose_feedback_label", None) is not None:
-                    self.pose_feedback_label.configure(
-                        text=cal_msg,
-                        text_color=ORANGE
-                    )
+                body_visible = False
 
-        # Phase 2: Active rep angle tracking
-        else:
-            body_visible = False
-            cfg = EXERCISES.get(exercise)
+                if points is not None and cfg is not None:
+                    l_idx = cfg["left_indices"]
+                    r_idx = cfg["right_indices"]
+                    l_pts_ok = (points[l_idx] > 0).all()
+                    r_pts_ok = (points[r_idx] > 0).all()
 
-            if points is not None and cfg is not None:
-                required = points[cfg["calibration_indices"]]
+                    if confs is not None:
+                        l_conf_ok = l_pts_ok and (confs[l_idx].min() >= 0.22)
+                        r_conf_ok = r_pts_ok and (confs[r_idx].min() >= 0.22)
+                    else:
+                        l_conf_ok = l_pts_ok
+                        r_conf_ok = r_pts_ok
 
-                if (required > 0).all():
-                    body_visible = True
-                    left_angle, right_angle = compute_exercise_angles(
-                        exercise,
-                        points
-                    )
+                    # For Front/Lateral Raise, also allow side-resilient hip fallback visibility
+                    if exercise in ("Front Raise", "Lateral Raise"):
+                        l_sw_ok = (points[[5, 9]] > 0).all() and (confs is None or confs[[5, 9]].min() >= 0.20)
+                        r_sw_ok = (points[[6, 10]] > 0).all() and (confs is None or confs[[6, 10]].min() >= 0.20)
+                        l_conf_ok = l_conf_ok or l_sw_ok
+                        r_conf_ok = r_conf_ok or r_sw_ok
 
-                    cue_text, cue_color = self.evaluate_live_form_cue(
-                        exercise,
-                        points,
-                        left_angle,
-                        right_angle
-                    )
-                    if getattr(self, "pose_feedback_label", None) is not None:
-                        self.pose_feedback_label.configure(
-                            text=cue_text,
-                            text_color=cue_color
+                    pref = (model_view or "AUTO").upper()
+                    a_mode = (model_arm or "2 ARMS").upper()
+                    if pref == "LEFT SIDE" or (cfg.get("supports_arm_mode") and a_mode == "LEFT ARM"):
+                        limb_visible = l_conf_ok
+                    elif pref == "RIGHT SIDE" or (cfg.get("supports_arm_mode") and a_mode == "RIGHT ARM"):
+                        limb_visible = r_conf_ok
+                    else:
+                        limb_visible = l_conf_ok or r_conf_ok
+
+                    desk_squat_visible = False
+                    if exercise == "Squat" and not limb_visible:
+                        _, _, desk_squat_visible = compute_desk_squat_pseudo_angle(
+                            points,
+                            confs,
+                            baseline_hip_y=self.calibrated_squat_y,
                         )
 
-                    try:
-                        self.count_pose_rep(left_angle, right_angle)
-                    except Exception as rep_error:
-                        print("Rep tracking error:", rep_error)
-                    if not self.pose_tracking_active:
-                        return
+                    if limb_visible or desk_squat_visible:
+                        body_visible = True
+                        self.body_lost_since = None
+                        left_angle, right_angle, active_angle, tracking_mode, active_side = compute_exercise_angles(
+                            exercise,
+                            points,
+                            confs=confs,
+                            baseline_squat_y=self.calibrated_squat_y,
+                            preferred_view=model_view,
+                            arm_mode=a_mode,
+                        )
+                        self.tracking_mode = tracking_mode
+                        self.active_tracking_side = active_side
+
+                        alpha = 0.65
+                        if self.smoothed_active_angle is None:
+                            self.smoothed_active_angle = active_angle
+                            self.smoothed_left_angle = left_angle
+                            self.smoothed_right_angle = right_angle
+                        else:
+                            self.smoothed_active_angle = (
+                                alpha * active_angle + (1.0 - alpha) * self.smoothed_active_angle
+                                if active_angle is not None
+                                else self.smoothed_active_angle
+                            )
+                            self.smoothed_left_angle = (
+                                alpha * left_angle + (1.0 - alpha) * self.smoothed_left_angle
+                                if left_angle is not None
+                                else self.smoothed_left_angle
+                            )
+                            self.smoothed_right_angle = (
+                                alpha * right_angle + (1.0 - alpha) * self.smoothed_right_angle
+                                if right_angle is not None
+                                else self.smoothed_right_angle
+                            )
+
+                        # Validate exercise movement plane & form strictness for active arm(s)
+                        form_ok, _ = validate_exercise_form_gate(
+                            exercise,
+                            points,
+                            confs,
+                            self.pose_state,
+                            tracking_mode=tracking_mode,
+                            active_side=active_side,
+                            active_angle=self.smoothed_active_angle,
+                        )
+                        if self.pose_state == "up" and not form_ok:
+                            self.rep_form_violations += 1
+
+                        cue_text, cue_color = self.evaluate_live_form_cue(
+                            exercise,
+                            points,
+                            self.smoothed_left_angle,
+                            self.smoothed_right_angle,
+                            tracking_mode=tracking_mode,
+                            active_angle=self.smoothed_active_angle,
+                            confs=confs,
+                            active_side=active_side,
+                        )
+                        display_mode = self._format_display_tracking_mode(tracking_mode)
+                        cue_text = f"[{display_mode}] {cue_text}"
+
+                        if getattr(self, "pose_feedback_label", None) is not None:
+                            self.pose_feedback_label.configure(
+                                text=cue_text,
+                                text_color=cue_color
+                            )
+
+                        try:
+                            self.count_pose_rep(
+                                self.smoothed_left_angle,
+                                self.smoothed_right_angle,
+                                active_angle=self.smoothed_active_angle,
+                                raw_active_angle=active_angle,
+                            )
+                        except Exception as rep_error:
+                            print("Rep tracking error:", rep_error)
+                        if not self.pose_tracking_active or token != self.tracking_token:
+                            return
+
+                if not body_visible:
+                    if self.body_lost_since is None:
+                        self.body_lost_since = now
+                    elif (now - self.body_lost_since) > 0.35 and cfg is not None:
+                        self._reset_active_rep_state()
+
+                    if getattr(self, "pose_feedback_label", None) is not None:
+                        missing_msg = (
+                            cfg["framing_missing_msg"]
+                            if cfg is not None
+                            else "Step back into camera view."
+                        )
+                        self.pose_feedback_label.configure(
+                            text=f"[{self.preferred_tracking_view}] {missing_msg}",
+                            text_color=ORANGE
+                        )
+
+            disp_l = self.smoothed_left_angle if self.smoothed_left_angle is not None else left_angle
+            disp_r = self.smoothed_right_angle if self.smoothed_right_angle is not None else right_angle
+
+            hud_frame = render_biomechanical_hud(
+                inference_frame,
+                exercise_name=exercise,
+                points=points,
+                confs=confs,
+                left_angle=disp_l,
+                right_angle=disp_r,
+                show_mini_ref=self.show_mini_form_ref,
+                body_profile=self.get_user_body_profile(),
+            )
+
+            rgb_frame = cv2.cvtColor(hud_frame, cv2.COLOR_BGR2RGB)
+            image = Image.fromarray(rgb_frame)
+
+            photo = ctk.CTkImage(
+                light_image=image,
+                dark_image=image,
+                size=image.size
+            )
 
             if (
-                not body_visible
-                and getattr(self, "pose_feedback_label", None) is not None
+                self.camera_label is None
+                or not self.camera_label.winfo_exists()
             ):
-                missing_msg = (
-                    cfg["framing_missing_msg"]
-                    if cfg is not None
-                    else "Step back into camera view."
-                )
-                self.pose_feedback_label.configure(
-                    text=missing_msg,
-                    text_color=ORANGE
-                )
+                return
 
-        # Render custom biomechanical HUD (glowing tracked joints, angle arcs, ROM gauge, mini ref)
-        frame = render_biomechanical_hud(
-            frame,
-            exercise_name=exercise,
-            points=points,
-            confs=confs,
-            left_angle=left_angle,
-            right_angle=right_angle,
-            show_mini_ref=self.show_mini_form_ref,
-            body_profile=self.get_user_body_profile(),
-        )
+            self.camera_label.configure(image=photo, text="")
+            self.camera_label.image = photo
 
-        frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        image = Image.fromarray(frame)
+        except Exception as track_err:
+            print("Pose tracking frame error:", track_err)
 
-        photo = ctk.CTkImage(
-            light_image=image,
-            dark_image=image,
-            size=image.size
-        )
+        if self.pose_tracking_active and token == self.tracking_token:
+            self.after(10, lambda t=token: self.update_pose_tracking(t))
 
-        if (
-            self.camera_label is None
-            or not self.camera_label.winfo_exists()
-        ):
+    def count_pose_rep(
+        self,
+        left_angle,
+        right_angle,
+        active_angle=None,
+        raw_active_angle=None,
+    ):
+        cfg = EXERCISES.get(self.workout.get("exercise"))
+        if not cfg:
             return
 
-        self.camera_label.configure(image=photo, text="")
-        self.camera_label.image = photo
+        is_flexion = cfg["angle_direction"] == "flexion"
+        eff_angle = (
+            active_angle
+            if active_angle is not None
+            else (left_angle + right_angle) / 2.0
+        )
+        peak_sample = raw_active_angle if raw_active_angle is not None else eff_angle
 
-        if self.pose_tracking_active:
-            self.after(10, self.update_pose_tracking)
-
-    def count_pose_rep(self, left_angle, right_angle):
         now = time.time()
         elapsed = now - self.tracking_start_time
-        if elapsed < 5:
-            remaining = math.ceil(5 - elapsed)
+        if elapsed < 3:
+            remaining = math.ceil(3 - elapsed)
             self.form_status.configure(
                 text=f"GET READY ({remaining}s)",
                 fg_color="#4C3D22",
@@ -1286,6 +1621,20 @@ class RaiderTrainerApp(ctk.CTk):
             self.last_frame_time = now
             return
 
+        if self.calibrated_rest_angle is None:
+            self.calibrated_rest_angle = (
+                cfg["reset_angle"] + 8.0 if is_flexion else cfg["reset_angle"] - 6.0
+            )
+
+        if is_flexion:
+            base_rest = min(178.0, max(135.0, self.calibrated_rest_angle))
+            trig = min(cfg["start_trigger_angle"], base_rest - 16.0)
+            reset_ang = min(cfg["reset_angle"], base_rest - 9.0)
+        else:
+            base_rest = max(8.0, min(115.0, self.calibrated_rest_angle))
+            trig = max(cfg["start_trigger_angle"], base_rest + 14.0)
+            reset_ang = max(cfg["reset_angle"], base_rest + 9.0)
+
         if self.form_status.cget("text").startswith("GET READY"):
             self.form_status.configure(
                 text="TRACKING ACTIVE",
@@ -1293,81 +1642,105 @@ class RaiderTrainerApp(ctk.CTk):
                 text_color=MINT
             )
 
-        cfg = EXERCISES.get(self.workout.get("exercise"))
-        if not cfg:
-            return
-
-        is_flexion = cfg["angle_direction"] == "flexion"
-        trig = cfg["start_trigger_angle"]
-        reset_ang = cfg["reset_angle"]
         corr_th = cfg["correct_threshold"]
         inter_th = cfg["intermediate_threshold"]
-        mean_angle = (left_angle + right_angle) / 2.0
 
         if self.pose_state == "down":
-            started = (
-                (left_angle < trig and right_angle < trig)
-                if is_flexion
-                else (left_angle > trig and right_angle > trig)
-            )
-            if started:
+            past_trigger = (eff_angle < trig) if is_flexion else (eff_angle > trig)
+            if past_trigger:
+                self.trigger_streak += 1
+            else:
+                self.trigger_streak = 0
+
+            if self.trigger_streak >= 2:
                 self.pose_state = "up"
+                self.trigger_streak = 0
+                self.reset_streak = 0
+                self.rep_form_violations = 0
+                self.peak_active_angle = peak_sample
                 self.lowest_left_angle = left_angle
                 self.lowest_right_angle = right_angle
+                self.rep_start_angle = base_rest
                 self.rep_start_time = now
                 self.rep_peak_time = now
                 self.rep_eccentric_start_time = None
 
         elif self.pose_state == "up":
             if is_flexion:
-                if mean_angle < ((self.lowest_left_angle + self.lowest_right_angle) / 2.0) - 1.5:
+                if peak_sample < self.peak_active_angle - 1.0:
+                    self.peak_active_angle = peak_sample
                     self.rep_peak_time = now
                     self.rep_eccentric_start_time = None
-                elif self.rep_eccentric_start_time is None and mean_angle > ((self.lowest_left_angle + self.lowest_right_angle) / 2.0) + 3.0:
+                elif self.rep_eccentric_start_time is None and eff_angle > self.peak_active_angle + 4.0:
                     self.rep_eccentric_start_time = now
 
                 self.lowest_left_angle = min(self.lowest_left_angle, left_angle)
                 self.lowest_right_angle = min(self.lowest_right_angle, right_angle)
-                returned = left_angle > reset_ang and right_angle > reset_ang
+                returned_cond = eff_angle >= reset_ang
+                excursion = (self.rep_start_angle or base_rest) - self.peak_active_angle
             else:
-                if mean_angle > ((self.lowest_left_angle + self.lowest_right_angle) / 2.0) + 1.5:
+                if peak_sample > self.peak_active_angle + 1.0:
+                    self.peak_active_angle = peak_sample
                     self.rep_peak_time = now
                     self.rep_eccentric_start_time = None
-                elif self.rep_eccentric_start_time is None and mean_angle < ((self.lowest_left_angle + self.lowest_right_angle) / 2.0) - 3.0:
+                elif self.rep_eccentric_start_time is None and eff_angle < self.peak_active_angle - 4.0:
                     self.rep_eccentric_start_time = now
 
                 self.lowest_left_angle = max(self.lowest_left_angle, left_angle)
                 self.lowest_right_angle = max(self.lowest_right_angle, right_angle)
-                returned = left_angle < reset_ang and right_angle < reset_ang
+                returned_cond = eff_angle <= reset_ang
+                excursion = self.peak_active_angle - (self.rep_start_angle or base_rest)
 
-            if returned:
+            if returned_cond:
+                self.reset_streak += 1
+            else:
+                self.reset_streak = 0
+
+            if self.reset_streak >= 2:
+                rep_start = self.rep_start_time or now
+                rep_duration = now - rep_start
+
+                # Discard brief posture shifts (< 22 deg excursion or < 0.50s cycle)
+                if excursion < 22.0 or rep_duration < 0.50:
+                    self.pose_state = "down"
+                    self.reset_streak = 0
+                    self.rep_form_violations = 0
+                    self.peak_active_angle = cfg["initial_peak"]
+                    self.lowest_left_angle = cfg["initial_peak"]
+                    self.lowest_right_angle = cfg["initial_peak"]
+                    self.rep_start_time = None
+                    self.rep_peak_time = None
+                    self.rep_eccentric_start_time = None
+                    return
+
+                peak_eval = self.peak_active_angle
                 if is_flexion:
-                    if self.lowest_left_angle <= corr_th and self.lowest_right_angle <= corr_th:
+                    if peak_eval <= corr_th:
                         status = "correct"
-                    elif self.lowest_left_angle <= inter_th and self.lowest_right_angle <= inter_th:
+                    elif peak_eval <= inter_th:
                         status = "intermediate"
                     else:
                         status = "wrong"
                 else:
-                    if self.lowest_left_angle >= corr_th and self.lowest_right_angle >= corr_th:
+                    if peak_eval >= corr_th:
                         status = "correct"
-                    elif self.lowest_left_angle >= inter_th and self.lowest_right_angle >= inter_th:
+                    elif peak_eval >= inter_th:
                         status = "intermediate"
                     else:
                         status = "wrong"
 
-                rep_start = self.rep_start_time or now
+                # Enforce biomechanical movement-plane integrity
+                if self.rep_form_violations >= 2:
+                    status = "wrong"
+
                 peak_t = self.rep_peak_time or now
                 ecc_start = self.rep_eccentric_start_time or peak_t
 
-                tut_sec = max(0.2, round(now - rep_start, 2))
+                tut_sec = max(0.2, round(rep_duration, 2))
                 concentric_sec = max(0.1, round(peak_t - rep_start, 2))
                 isometric_sec = max(0.0, round(ecc_start - peak_t, 2))
                 eccentric_sec = max(0.1, round(now - ecc_start, 2))
-                peak_angle = round(
-                    (self.lowest_left_angle + self.lowest_right_angle) / 2.0,
-                    1
-                )
+                peak_angle = round(peak_eval, 1)
 
                 rep_metrics = {
                     "tut_seconds": tut_sec,
@@ -1378,12 +1751,16 @@ class RaiderTrainerApp(ctk.CTk):
                 }
 
                 self.pose_state = "down"
+                self.reset_streak = 0
+                self.rep_form_violations = 0
+                self.peak_active_angle = cfg["initial_peak"]
                 self.lowest_left_angle = cfg["initial_peak"]
                 self.lowest_right_angle = cfg["initial_peak"]
                 self.rep_start_time = None
                 self.rep_peak_time = None
                 self.rep_eccentric_start_time = None
                 self.rep_completed(status, rep_metrics)
+
 
     def load_exercise_history(self):
         return self.store.load_history()
@@ -1885,12 +2262,22 @@ class RaiderTrainerApp(ctk.CTk):
         sets_card = self.card(scroll)
         sets_card.pack(fill="x", pady=(0, 14))
 
+        sets_hdr = ctk.CTkFrame(sets_card, fg_color="transparent")
+        sets_hdr.pack(fill="x", padx=25, pady=(18, 12))
+
         ctk.CTkLabel(
-            sets_card,
+            sets_hdr,
             text="SET-BY-SET PERFORMANCE & TENSION",
-            font=("Arial", 14, "bold"),
+            font=("Arial", 15, "bold"),
             text_color=WHITE
-        ).pack(anchor="w", padx=25, pady=(18, 10))
+        ).pack(side="left")
+
+        ctk.CTkLabel(
+            sets_hdr,
+            text="Green = Correct  •  Amber = Intermediate  •  Red = Wrong",
+            font=("Arial", 11, "bold"),
+            text_color=GRAY
+        ).pack(side="right")
 
         for s_num in range(1, target_sets + 1):
             s_reps = reps_by_set.get(s_num, [])
@@ -1899,82 +2286,175 @@ class RaiderTrainerApp(ctk.CTk):
             s_inter = sum(1 for r in s_reps if r.get("form_feedback") == "Intermediate")
             s_wrong = sum(1 for r in s_reps if r.get("form_feedback") == "Incorrect")
             s_tut = round(sum(float(r.get("tut_seconds", 0.0)) for r in s_reps), 1)
+            s_avg_tut = round(s_tut / s_done, 1) if (s_tut > 0 and s_done > 0) else 0.0
 
             if s_done >= target_reps_per_set:
                 s_status = "COMPLETED"
                 s_status_color = SUCCESS
+                s_status_bg = "#183A2D"
             elif s_done > 0:
                 s_status = "ENDED EARLY" if ended_early else "SKIPPED PARTIAL"
                 s_status_color = ORANGE
+                s_status_bg = "#3D311C"
             else:
                 s_status = "NOT REACHED" if ended_early else "SKIPPED"
                 s_status_color = RED
+                s_status_bg = "#3D1F23"
 
-            s_score_txt = (
-                f"{round(((s_corr + 0.5 * s_inter) / s_done) * 100)}%"
+            s_score_val = (
+                round(((s_corr + 0.5 * s_inter) / s_done) * 100)
                 if s_done > 0
-                else "--"
+                else None
             )
-            s_tut_txt = f"  •  TUT: {s_tut}s" if s_tut > 0 else ""
 
             row_frame = ctk.CTkFrame(
                 sets_card,
                 fg_color=CARD_LIGHT,
-                corner_radius=10
+                corner_radius=12,
+                border_width=1,
+                border_color=BORDER
             )
-            row_frame.pack(fill="x", padx=25, pady=5)
+            row_frame.pack(fill="x", padx=25, pady=6)
 
+            # Set Header Bar
             top_line = ctk.CTkFrame(row_frame, fg_color="transparent")
-            top_line.pack(fill="x", padx=16, pady=(10, 4))
+            top_line.pack(fill="x", padx=18, pady=(14, 8))
 
             ctk.CTkLabel(
                 top_line,
-                text=(
-                    f"Set {s_num}  •  "
-                    f"{s_done} / {target_reps_per_set} reps  •  "
-                    f"Form Score: {s_score_txt}{s_tut_txt}"
-                ),
-                font=("Arial", 13, "bold"),
+                text=f"SET {s_num}",
+                font=("Arial", 16, "bold"),
                 text_color=WHITE
-            ).pack(side="left")
+            ).pack(side="left", padx=(0, 12))
+
+            # Summary Metric Pills for the Set
+            set_pills = [
+                (f"{s_done}/{target_reps_per_set} Reps", WHITE, CARD),
+                (
+                    f"Form: {s_score_val}%" if s_score_val is not None else "Form: --",
+                    SUCCESS if (s_score_val or 0) >= 80 else (ORANGE if (s_score_val or 0) >= 50 else GRAY),
+                    CARD
+                ),
+            ]
+            if s_tut > 0:
+                set_pills.append((f"TUT: {s_tut}s ({s_avg_tut}s/rep)", MINT, CARD))
+            set_pills.append((f"✓ {s_corr}   ~ {s_inter}   ✕ {s_wrong}", GRAY, CARD))
+
+            for p_txt, p_fg, p_bg in set_pills:
+                pill = ctk.CTkLabel(
+                    top_line,
+                    text=f"  {p_txt}  ",
+                    height=26,
+                    corner_radius=7,
+                    fg_color=p_bg,
+                    text_color=p_fg,
+                    font=("Arial", 11, "bold")
+                )
+                pill.pack(side="left", padx=4)
 
             ctk.CTkLabel(
                 top_line,
-                text=s_status,
-                font=("Arial", 11, "bold"),
-                text_color=s_status_color
+                text=f"  {s_status}  ",
+                height=26,
+                corner_radius=7,
+                fg_color=s_status_bg,
+                text_color=s_status_color,
+                font=("Arial", 11, "bold")
             ).pack(side="right")
 
+            ctk.CTkFrame(
+                row_frame,
+                height=1,
+                fg_color=BORDER
+            ).pack(fill="x", padx=18, pady=(2, 10))
+
             if s_done > 0:
-                rep_tokens = []
-                for r in s_reps:
-                    r_tut = float(r.get("tut_seconds", 0.0))
-                    r_ang = r.get("peak_angle")
-                    meta_parts = []
-                    if r_tut > 0:
-                        meta_parts.append(f"{r_tut:.1f}s")
-                    if r_ang is not None:
-                        meta_parts.append(f"{r_ang:.0f}°")
-                    meta_str = f" [{' • '.join(meta_parts)}]" if meta_parts else ""
-                    rep_tokens.append(
-                        f"Rep {r.get('rep_number')}: {r.get('form_feedback')}{meta_str}"
+                # Structured 2-column grid of clean per-rep telemetry rows
+                reps_grid = ctk.CTkFrame(row_frame, fg_color="transparent")
+                reps_grid.pack(fill="x", padx=18, pady=(0, 14))
+                reps_grid.grid_columnconfigure(0, weight=1, uniform="rep_cols")
+                reps_grid.grid_columnconfigure(1, weight=1, uniform="rep_cols")
+
+                for idx_r, r in enumerate(s_reps):
+                    r_grid_row, r_grid_col = divmod(idx_r, 2)
+                    fb = r.get("form_feedback", "Correct")
+                    if fb == "Correct":
+                        r_accent = SUCCESS
+                        r_pill_bg = "#183A2D"
+                        r_label = "CORRECT"
+                    elif fb == "Intermediate":
+                        r_accent = ORANGE
+                        r_pill_bg = "#3D311C"
+                        r_label = "INTERMEDIATE"
+                    else:
+                        r_accent = RED
+                        r_pill_bg = "#3D1F23"
+                        r_label = "WRONG"
+
+                    rep_item = ctk.CTkFrame(
+                        reps_grid,
+                        fg_color=CARD,
+                        corner_radius=8,
+                        border_width=1,
+                        border_color=BORDER
+                    )
+                    rep_item.grid(
+                        row=r_grid_row,
+                        column=r_grid_col,
+                        sticky="ew",
+                        padx=(0 if r_grid_col == 0 else 5, 5 if r_grid_col == 0 else 0),
+                        pady=3
                     )
 
-                detail_str = (
-                    f"Correct: {s_corr} | Mid: {s_inter} | Wrong: {s_wrong}   —   "
-                    + ", ".join(rep_tokens)
-                )
-            else:
-                detail_str = "No repetitions recorded in this set."
+                    # Colored left status bar
+                    ctk.CTkFrame(
+                        rep_item,
+                        width=4,
+                        height=28,
+                        corner_radius=2,
+                        fg_color=r_accent
+                    ).pack(side="left", padx=(6, 10), pady=5)
 
-            ctk.CTkLabel(
-                row_frame,
-                text=detail_str,
-                font=("Arial", 12),
-                text_color=GRAY,
-                wraplength=920,
-                justify="left"
-            ).pack(anchor="w", padx=16, pady=(0, 10))
+                    ctk.CTkLabel(
+                        rep_item,
+                        text=f"Rep {int(r.get('rep_number', idx_r + 1)):02d}",
+                        font=("Arial", 12, "bold"),
+                        text_color=WHITE
+                    ).pack(side="left")
+
+                    ctk.CTkLabel(
+                        rep_item,
+                        text=f" {r_label} ",
+                        height=20,
+                        corner_radius=5,
+                        fg_color=r_pill_bg,
+                        text_color=r_accent,
+                        font=("Arial", 10, "bold")
+                    ).pack(side="left", padx=(10, 0))
+
+                    # Right-aligned TUT & Peak Angle telemetry
+                    r_tut = float(r.get("tut_seconds", 0.0))
+                    r_ang = r.get("peak_angle")
+                    telemetry_parts = []
+                    if r_tut > 0:
+                        telemetry_parts.append(f"TUT: {r_tut:.1f}s")
+                    if r_ang is not None:
+                        telemetry_parts.append(f"Peak: {r_ang:.0f}°")
+                    telemetry_txt = "   |   ".join(telemetry_parts) if telemetry_parts else "--"
+
+                    ctk.CTkLabel(
+                        rep_item,
+                        text=telemetry_txt,
+                        font=("Arial", 11, "bold"),
+                        text_color=MINT if telemetry_parts else GRAY
+                    ).pack(side="right", padx=12)
+            else:
+                ctk.CTkLabel(
+                    row_frame,
+                    text="No repetitions recorded in this set.",
+                    font=("Arial", 12),
+                    text_color=GRAY
+                ).pack(anchor="w", padx=18, pady=(0, 14))
 
         ctk.CTkFrame(sets_card, height=12, fg_color="transparent").pack()
 
@@ -4346,7 +4826,7 @@ class RaiderTrainerApp(ctk.CTk):
             existing["created_at"] = datetime.now().strftime("%m/%d/%Y")
         else:
             self.routines.append({
-                "id": secrets.token_hex(8),
+                "routine_id": secrets.token_hex(8),
                 "username": self.current_user,
                 "name": preset_name,
                 "exercise": exercise,
@@ -5159,7 +5639,7 @@ class RaiderTrainerApp(ctk.CTk):
         camera_header.pack(
             fill="x",
             padx=25,
-            pady=(18, 10)
+            pady=(18, 8)
         )
 
         ctk.CTkLabel(
@@ -5171,9 +5651,9 @@ class RaiderTrainerApp(ctk.CTk):
 
         self.camera_badge = ctk.CTkLabel(
             camera_header,
-            text="● INACTIVE",
+            text="● LIVE" if self.pose_tracking_active else "● INACTIVE",
             font=("Arial", 12, "bold"),
-            text_color=GRAY
+            text_color=SUCCESS if self.pose_tracking_active else GRAY
         )
         self.camera_badge.pack(side="right")
 
@@ -5225,6 +5705,30 @@ class RaiderTrainerApp(ctk.CTk):
         )
         self.mini_ref_btn.pack(side="right", padx=(0, 8))
 
+        self.view_mode_selector = ctk.CTkSegmentedButton(
+            camera_header,
+            values=["AUTO", "FRONT", "LEFT", "RIGHT"],
+            command=self.set_preferred_tracking_view,
+            height=32,
+            fg_color=CARD_LIGHT,
+            selected_color=GREEN,
+            selected_hover_color=GREEN_HOVER,
+            unselected_color=CARD_LIGHT,
+            unselected_hover_color="#29342F",
+            text_color=WHITE,
+            font=("Arial", 11, "bold")
+        )
+        reverse_view_map = {
+            "AUTO": "AUTO",
+            "FRONT": "FRONT",
+            "LEFT SIDE": "LEFT",
+            "RIGHT SIDE": "RIGHT",
+        }
+        self.view_mode_selector.set(
+            reverse_view_map.get(getattr(self, "preferred_tracking_view", "AUTO"), "AUTO")
+        )
+        self.view_mode_selector.pack(side="right", padx=(0, 8))
+
         self.camera_selector = ctk.CTkOptionMenu(
             camera_header,
             values=camera_options,
@@ -5242,6 +5746,75 @@ class RaiderTrainerApp(ctk.CTk):
         )
         self.camera_selector.set(f"Camera {self.selected_camera_index}")
         self.camera_selector.pack(side="right", padx=(0, 8))
+
+        # Mirror-aware view & dumbbell/arm selector bar
+        helper_strip = ctk.CTkFrame(
+            camera,
+            fg_color=CARD_LIGHT,
+            corner_radius=8,
+            border_width=1,
+            border_color=BORDER
+        )
+        helper_strip.pack(
+            fill="x",
+            padx=25,
+            pady=(0, 10)
+        )
+
+        arm_row = ctk.CTkFrame(helper_strip, fg_color="transparent")
+        arm_row.pack(fill="x", padx=12, pady=(6, 4))
+
+        ctk.CTkLabel(
+            arm_row,
+            text="DUMBBELLS / ARM:",
+            font=("Arial", 10, "bold"),
+            text_color=GRAY
+        ).pack(side="left", padx=(0, 8))
+
+        self.arm_mode_selector = ctk.CTkSegmentedButton(
+            arm_row,
+            values=["2 ARMS", "1 ARM", "LEFT", "RIGHT"],
+            command=self.set_preferred_arm_mode,
+            height=26,
+            fg_color=CARD,
+            selected_color=GREEN,
+            selected_hover_color=GREEN_HOVER,
+            unselected_color=CARD,
+            unselected_hover_color="#29342F",
+            text_color=WHITE,
+            font=("Arial", 10, "bold")
+        )
+        reverse_arm_map = {
+            "2 ARMS": "2 ARMS",
+            "1 ARM (AUTO)": "1 ARM",
+            "LEFT ARM": "LEFT",
+            "RIGHT ARM": "RIGHT",
+        }
+        self.arm_mode_selector.set(
+            reverse_arm_map.get(getattr(self, "preferred_arm_mode", "2 ARMS"), "2 ARMS")
+        )
+        self.arm_mode_selector.pack(side="left")
+
+        ctk.CTkLabel(
+            arm_row,
+            text="Tip: Pick '1 ARM' to use 1 dumbbell & switch hands freely mid-set",
+            font=("Arial", 10),
+            text_color=GRAY
+        ).pack(side="right")
+
+        self.view_helper_label = ctk.CTkLabel(
+            helper_strip,
+            text=self.get_view_mirror_helper_text(),
+            font=("Arial", 11),
+            text_color=MINT,
+            wraplength=760,
+            justify="left"
+        )
+        self.view_helper_label.pack(
+            anchor="w",
+            padx=12,
+            pady=(0, 6)
+        )
 
         camera_box = ctk.CTkFrame(
             camera,
@@ -5627,7 +6200,8 @@ class RaiderTrainerApp(ctk.CTk):
         initial_rest = max(1, int(self.workout["rest"]))
         timer_state = {
             "remaining": initial_rest,
-            "total": initial_rest
+            "total": initial_rest,
+            "completed": False
         }
 
         rest_card = self.card(self)
@@ -6715,7 +7289,7 @@ class RaiderTrainerApp(ctk.CTk):
             ctk.CTkButton(
                 actions,
                 text="DELETE",
-                command=lambda rid=routine["id"]: self.delete_routine_preset(rid),
+                command=lambda rid=routine.get("routine_id") or routine.get("id"): self.delete_routine_preset(rid),
                 width=88,
                 height=38,
                 corner_radius=10,
@@ -6765,7 +7339,7 @@ class RaiderTrainerApp(ctk.CTk):
     def delete_routine_preset(self, routine_id):
         self.routines = [
             r for r in self.routines
-            if r.get("id") != routine_id
+            if (r.get("routine_id") or r.get("id")) != routine_id
         ]
         self.save_routines()
         self.show_routines()

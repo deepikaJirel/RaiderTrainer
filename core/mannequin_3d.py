@@ -155,13 +155,15 @@ def compute_skeleton_3d(exercise, rep_alpha, props):
     u_arm_l = props["upper_arm_len"]
     f_arm_l = props["forearm_len"]
 
-    stance_w = hip_w * 1.15 if exercise == "Squat" else hip_w * 0.92
+    stance_w = hip_w * 1.15 if exercise == "Squat" else hip_w * 0.96
     ankle_y = 0.07 * props["h_scale"]
 
     l_ankle = (-stance_w, ankle_y, 0.0)
     r_ankle = (stance_w, ankle_y, 0.0)
     l_toe = (-stance_w * 1.08, 0.02, 0.16 * props["h_scale"])
     r_toe = (stance_w * 1.08, 0.02, 0.16 * props["h_scale"])
+
+    dumbbell_axis_override = None
 
     if exercise == "Squat":
         # Knee flexes forward (+z) and down; hip drops back (-z) and down
@@ -199,38 +201,67 @@ def compute_skeleton_3d(exercise, rep_alpha, props):
         focus_joint = r_knee
         dumbbell_mode = "goblet"
     else:
-        # Standing upright lower body
+        # Standing upright athletic posture (soft knees, chest open, shoulders back)
         knee_y = ankle_y + shin_l
         hip_y = knee_y + thigh_l
         sh_y = hip_y + torso_l
 
-        l_knee = (-stance_w, knee_y, 0.01)
-        r_knee = (stance_w, knee_y, 0.01)
+        l_knee = (-stance_w, knee_y, 0.022 * props["h_scale"])
+        r_knee = (stance_w, knee_y, 0.022 * props["h_scale"])
         l_hip = (-hip_w, hip_y, 0.0)
         r_hip = (hip_w, hip_y, 0.0)
-        l_sh = (-sh_w, sh_y, 0.0)
-        r_sh = (sh_w, sh_y, 0.0)
+        l_sh = (-sh_w, sh_y, -0.008)
+        r_sh = (sh_w, sh_y, -0.008)
 
-        if exercise in ("Bicep Curl", "Hammer Curl"):
-            # Upper arm pinned vertically; forearm flexes forward & up (+z, +y)
-            l_el = (-sh_w * 1.05, sh_y - u_arm_l, 0.02)
-            r_el = (sh_w * 1.05, sh_y - u_arm_l, 0.02)
+        if exercise == "Hammer Curl":
+            # Exact neutral-grip Hammer Curl biomechanics:
+            # 1. Upper arms stay pinned vertically right against the ribs (no swinging or flaring)
+            # 2. Forearms hinge strictly in parallel sagittal (Y-Z) planes alongside the thighs/torso
+            # 3. Neutral wrist lock: dumbbell axis stays perpendicular to forearm in Y-Z
+            #    (front-to-back parallel to thighs at bottom -> vertical thumb-up at mid/top)
+            el_z = 0.012 + rep_alpha * 0.016
+            l_el = (-sh_w * 1.03, sh_y - u_arm_l, el_z)
+            r_el = (sh_w * 1.03, sh_y - u_arm_l, el_z)
 
-            # Forearm angle from downward vertical: 8 deg -> 138 deg
-            curl_rad = math.radians(8.0 + rep_alpha * 130.0)
+            curl_rad = math.radians(8.0 + rep_alpha * 128.0)  # 172 deg rest -> 44 deg peak
             l_wr = (
-                l_el[0] * 0.94,
+                l_el[0],
                 l_el[1] - math.cos(curl_rad) * f_arm_l,
                 l_el[2] + math.sin(curl_rad) * f_arm_l,
             )
             r_wr = (
-                r_el[0] * 0.94,
+                r_el[0],
                 r_el[1] - math.cos(curl_rad) * f_arm_l,
                 r_el[2] + math.sin(curl_rad) * f_arm_l,
             )
-            live_angle = round(172 - rep_alpha * 120)
+            live_angle = round(172 - rep_alpha * 128)
             focus_joint = r_el
-            dumbbell_mode = "hammer" if exercise == "Hammer Curl" else "supinated"
+            dumbbell_mode = "hammer"
+            dumbbell_axis_override = (
+                0.0,
+                0.125 * math.sin(curl_rad),
+                0.125 * math.cos(curl_rad),
+            )
+
+        elif exercise == "Bicep Curl":
+            # Supinated curl: palms forward, dumbbell bar horizontal along X-axis
+            l_el = (-sh_w * 1.05, sh_y - u_arm_l, 0.02)
+            r_el = (sh_w * 1.05, sh_y - u_arm_l, 0.02)
+
+            curl_rad = math.radians(8.0 + rep_alpha * 130.0)
+            l_wr = (
+                l_el[0] * 0.95,
+                l_el[1] - math.cos(curl_rad) * f_arm_l,
+                l_el[2] + math.sin(curl_rad) * f_arm_l,
+            )
+            r_wr = (
+                r_el[0] * 0.95,
+                r_el[1] - math.cos(curl_rad) * f_arm_l,
+                r_el[2] + math.sin(curl_rad) * f_arm_l,
+            )
+            live_angle = round(172 - rep_alpha * 130)
+            focus_joint = r_el
+            dumbbell_mode = "supinated"
 
         elif exercise == "Front Raise":
             # Straight-arm forward flexion from thigh (8 deg) to shoulder height (88 deg)
@@ -352,7 +383,7 @@ def compute_skeleton_3d(exercise, rep_alpha, props):
         "neck_top": neck_top, "head": head_center,
     }
 
-    return joints, live_angle, focus_joint, dumbbell_mode
+    return joints, live_angle, focus_joint, dumbbell_mode, dumbbell_axis_override
 
 
 # =========================================================
@@ -375,7 +406,7 @@ def render_mannequin_3d(
 
     props = compute_body_proportions(body_profile)
     radii = props["radii"]
-    joints, live_angle, focus_joint, db_mode = compute_skeleton_3d(
+    joints, live_angle, focus_joint, db_mode, db_axis_override = compute_skeleton_3d(
         exercise, rep_alpha, props
     )
 
@@ -529,7 +560,7 @@ def render_mannequin_3d(
     for jn in ("l_sh", "r_sh", "l_el", "r_el", "l_hip", "r_hip", "l_knee", "r_knee"):
         add_joint_sphere(jn, 0.036, "#76C893" if is_peak else "#F7F9F8")
 
-    # 3D Dumbbells attached to wrists
+    # 3D Dumbbells attached to wrists (steel shaft + depth-sorted weighted hex heads)
     def add_dumbbell_3d(wrist_key, axis_vec):
         wx, wy, wz = joints[wrist_key]
         dx, dy, dz = axis_vec
@@ -538,14 +569,28 @@ def render_mannequin_3d(
         avg_z = (p1[2] + p2[2]) * 0.5 + 0.03
 
         def _draw_db():
+            # Steel grip handle bar
             canvas.create_line(
                 p1[0], p1[1], p2[0], p2[1],
-                fill="#176B4A", width=11, capstyle="round"
+                fill="#2B3B34", width=8, capstyle="round"
             )
             canvas.create_line(
                 p1[0], p1[1], p2[0], p2[1],
-                fill="#76C893", width=6, capstyle="round"
+                fill="#C8D6CF", width=4, capstyle="round"
             )
+            # Depth-sort the two weighted dumbbell heads so the nearer head draws on top
+            heads = sorted((p1, p2), key=lambda pt: pt[2])
+            for hx_px, hy_px, _, hp_persp in heads:
+                plate_r = max(6.0, 0.044 * scale * hp_persp)
+                canvas.create_oval(
+                    hx_px - plate_r,
+                    hy_px - plate_r,
+                    hx_px + plate_r,
+                    hy_px + plate_r,
+                    fill="#1D7A56" if not is_peak else "#76C893",
+                    outline="#E5EFEA",
+                    width=2,
+                )
 
         draw_list.append((avg_z, _draw_db))
 
@@ -555,17 +600,34 @@ def render_mannequin_3d(
             (joints["l_wr"][1] + joints["r_wr"][1]) * 0.5,
             (joints["l_wr"][2] + joints["r_wr"][2]) * 0.5,
         )
-        p1 = proj((mid_wr[0], mid_wr[1] - 0.11, mid_wr[2]))
-        p2 = proj((mid_wr[0], mid_wr[1] + 0.11, mid_wr[2]))
-        draw_list.append(((p1[2] + p2[2]) * 0.5 + 0.03, lambda: canvas.create_line(
-            p1[0], p1[1], p2[0], p2[1], fill="#76C893", width=12, capstyle="round"
-        )))
+        p1 = proj((mid_wr[0], mid_wr[1] - 0.12, mid_wr[2]))
+        p2 = proj((mid_wr[0], mid_wr[1] + 0.12, mid_wr[2]))
+
+        def _draw_goblet():
+            canvas.create_line(
+                p1[0], p1[1], p2[0], p2[1],
+                fill="#C8D6CF", width=6, capstyle="round"
+            )
+            for hx_px, hy_px, _, hp_persp in sorted((p1, p2), key=lambda pt: pt[2]):
+                plate_r = max(7.0, 0.052 * scale * hp_persp)
+                canvas.create_oval(
+                    hx_px - plate_r,
+                    hy_px - plate_r,
+                    hx_px + plate_r,
+                    hy_px + plate_r,
+                    fill="#76C893",
+                    outline="#E5EFEA",
+                    width=2,
+                )
+
+        draw_list.append(((p1[2] + p2[2]) * 0.5 + 0.03, _draw_goblet))
     elif db_mode == "hammer":
-        add_dumbbell_3d("l_wr", (0.0, 0.0, 0.11))
-        add_dumbbell_3d("r_wr", (0.0, 0.0, 0.11))
+        axis = db_axis_override if db_axis_override is not None else (0.0, 0.0, 0.12)
+        add_dumbbell_3d("l_wr", axis)
+        add_dumbbell_3d("r_wr", axis)
     else:
-        add_dumbbell_3d("l_wr", (0.11, 0.0, 0.0))
-        add_dumbbell_3d("r_wr", (0.11, 0.0, 0.0))
+        add_dumbbell_3d("l_wr", (0.12, 0.0, 0.0))
+        add_dumbbell_3d("r_wr", (0.12, 0.0, 0.0))
 
     # Painter's algorithm: sort back-to-front by Z depth
     draw_list.sort(key=lambda item: item[0])

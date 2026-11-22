@@ -163,8 +163,9 @@ class DataStore:
                         ),
                     })
 
+        existing_sid = record.get("session_id")
         return {
-            "session_id": str(record.get("session_id") or secrets.token_hex(8)),
+            "session_id": str(existing_sid) if existing_sid else secrets.token_hex(8),
             "username": str(record.get("username", "")),
             "date": str(record.get("date", datetime.now().strftime("%m/%d/%Y"))),
             "exercise": str(record.get("exercise", "")),
