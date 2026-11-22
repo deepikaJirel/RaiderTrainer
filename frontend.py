@@ -960,6 +960,11 @@ class RaiderTrainerApp(ctk.CTk):
             self.lowest_left_angle = cfg["initial_peak"]
             self.lowest_right_angle = cfg["initial_peak"]
             self.tracking_start_time = 0
+            self.rep_start_time = None
+            self.rep_peak_time = None
+            self.rep_eccentric_start_time = None
+            self.last_frame_time = time.time()
+            self.prev_mean_angle = None
             self.pose_tracking_active = True
 
             is_first_set = (
@@ -1269,7 +1274,8 @@ class RaiderTrainerApp(ctk.CTk):
             self.after(10, self.update_pose_tracking)
 
     def count_pose_rep(self, left_angle, right_angle):
-        elapsed = time.time() - self.tracking_start_time
+        now = time.time()
+        elapsed = now - self.tracking_start_time
         if elapsed < 5:
             remaining = math.ceil(5 - elapsed)
             self.form_status.configure(
@@ -1277,6 +1283,7 @@ class RaiderTrainerApp(ctk.CTk):
                 fg_color="#4C3D22",
                 text_color=ORANGE
             )
+            self.last_frame_time = now
             return
 
         if self.form_status.cget("text").startswith("GET READY"):
@@ -1295,6 +1302,7 @@ class RaiderTrainerApp(ctk.CTk):
         reset_ang = cfg["reset_angle"]
         corr_th = cfg["correct_threshold"]
         inter_th = cfg["intermediate_threshold"]
+        mean_angle = (left_angle + right_angle) / 2.0
 
         if self.pose_state == "down":
             started = (
@@ -1306,13 +1314,28 @@ class RaiderTrainerApp(ctk.CTk):
                 self.pose_state = "up"
                 self.lowest_left_angle = left_angle
                 self.lowest_right_angle = right_angle
+                self.rep_start_time = now
+                self.rep_peak_time = now
+                self.rep_eccentric_start_time = None
 
         elif self.pose_state == "up":
             if is_flexion:
+                if mean_angle < ((self.lowest_left_angle + self.lowest_right_angle) / 2.0) - 1.5:
+                    self.rep_peak_time = now
+                    self.rep_eccentric_start_time = None
+                elif self.rep_eccentric_start_time is None and mean_angle > ((self.lowest_left_angle + self.lowest_right_angle) / 2.0) + 3.0:
+                    self.rep_eccentric_start_time = now
+
                 self.lowest_left_angle = min(self.lowest_left_angle, left_angle)
                 self.lowest_right_angle = min(self.lowest_right_angle, right_angle)
                 returned = left_angle > reset_ang and right_angle > reset_ang
             else:
+                if mean_angle > ((self.lowest_left_angle + self.lowest_right_angle) / 2.0) + 1.5:
+                    self.rep_peak_time = now
+                    self.rep_eccentric_start_time = None
+                elif self.rep_eccentric_start_time is None and mean_angle < ((self.lowest_left_angle + self.lowest_right_angle) / 2.0) - 3.0:
+                    self.rep_eccentric_start_time = now
+
                 self.lowest_left_angle = max(self.lowest_left_angle, left_angle)
                 self.lowest_right_angle = max(self.lowest_right_angle, right_angle)
                 returned = left_angle < reset_ang and right_angle < reset_ang
@@ -1333,10 +1356,34 @@ class RaiderTrainerApp(ctk.CTk):
                     else:
                         status = "wrong"
 
+                rep_start = self.rep_start_time or now
+                peak_t = self.rep_peak_time or now
+                ecc_start = self.rep_eccentric_start_time or peak_t
+
+                tut_sec = max(0.2, round(now - rep_start, 2))
+                concentric_sec = max(0.1, round(peak_t - rep_start, 2))
+                isometric_sec = max(0.0, round(ecc_start - peak_t, 2))
+                eccentric_sec = max(0.1, round(now - ecc_start, 2))
+                peak_angle = round(
+                    (self.lowest_left_angle + self.lowest_right_angle) / 2.0,
+                    1
+                )
+
+                rep_metrics = {
+                    "tut_seconds": tut_sec,
+                    "concentric_sec": concentric_sec,
+                    "isometric_sec": isometric_sec,
+                    "eccentric_sec": eccentric_sec,
+                    "peak_angle": peak_angle,
+                }
+
                 self.pose_state = "down"
                 self.lowest_left_angle = cfg["initial_peak"]
                 self.lowest_right_angle = cfg["initial_peak"]
-                self.rep_completed(status)
+                self.rep_start_time = None
+                self.rep_peak_time = None
+                self.rep_eccentric_start_time = None
+                self.rep_completed(status, rep_metrics)
 
     def load_exercise_history(self):
         return self.store.load_history()
@@ -1344,7 +1391,7 @@ class RaiderTrainerApp(ctk.CTk):
     def save_exercise_history(self):
         self.store.save_history(self.history)
 
-    def save_current_rep(self, status=None):
+    def save_current_rep(self, status=None, rep_metrics=None):
         if status is not None:
             if status == "correct":
                 feedback_label = "Correct"
@@ -1353,11 +1400,31 @@ class RaiderTrainerApp(ctk.CTk):
             else:
                 feedback_label = "Incorrect"
 
+            metrics = rep_metrics or {}
             self.workout.setdefault("rep_feedback", []).append({
                 "set_number": self.workout.get("current_set", 1),
                 "rep_number": self.workout.get("current_rep", 1),
-                "form_feedback": feedback_label
+                "form_feedback": feedback_label,
+                "tut_seconds": round(float(metrics.get("tut_seconds", 0.0)), 2),
+                "concentric_sec": round(float(metrics.get("concentric_sec", 0.0)), 2),
+                "isometric_sec": round(float(metrics.get("isometric_sec", 0.0)), 2),
+                "eccentric_sec": round(float(metrics.get("eccentric_sec", 0.0)), 2),
+                "peak_angle": metrics.get("peak_angle"),
             })
+
+        all_reps = self.workout.get("rep_feedback", [])
+        total_tut = round(sum(float(r.get("tut_seconds", 0.0)) for r in all_reps), 2)
+        total_con = round(sum(float(r.get("concentric_sec", 0.0)) for r in all_reps), 2)
+        total_iso = round(sum(float(r.get("isometric_sec", 0.0)) for r in all_reps), 2)
+        total_ecc = round(sum(float(r.get("eccentric_sec", 0.0)) for r in all_reps), 2)
+        valid_angles = [float(r["peak_angle"]) for r in all_reps if r.get("peak_angle") is not None]
+        avg_peak = round(sum(valid_angles) / len(valid_angles), 1) if valid_angles else None
+
+        self.workout["tut_seconds"] = total_tut
+        self.workout["concentric_sec"] = total_con
+        self.workout["isometric_sec"] = total_iso
+        self.workout["eccentric_sec"] = total_ecc
+        self.workout["avg_peak_angle"] = avg_peak
 
         if not self.workout.get("session_id"):
             session_id = secrets.token_hex(8)
@@ -1374,6 +1441,11 @@ class RaiderTrainerApp(ctk.CTk):
                 "intermediate": 0,
                 "wrong": 0,
                 "completed": False,
+                "tut_seconds": 0.0,
+                "concentric_sec": 0.0,
+                "isometric_sec": 0.0,
+                "eccentric_sec": 0.0,
+                "avg_peak_angle": None,
                 "rep_feedback": []
             }
 
@@ -1391,12 +1463,15 @@ class RaiderTrainerApp(ctk.CTk):
         if record is None:
             return
 
-        record["rep_feedback"] = list(
-            self.workout.get("rep_feedback", [])
-        )
+        record["rep_feedback"] = list(all_reps)
         record["correct"] = self.workout["correct"]
         record["intermediate"] = self.workout["intermediate"]
         record["wrong"] = self.workout["wrong"]
+        record["tut_seconds"] = total_tut
+        record["concentric_sec"] = total_con
+        record["isometric_sec"] = total_iso
+        record["eccentric_sec"] = total_ecc
+        record["avg_peak_angle"] = avg_peak
 
         self.save_exercise_history()
 
@@ -1413,6 +1488,7 @@ class RaiderTrainerApp(ctk.CTk):
         )
 
         exercise = self.workout.get("exercise", "Workout")
+        ex_cfg = EXERCISES.get(exercise, {})
         weight_str = self.workout.get("weight", "0 lb")
         target_sets = max(1, int(self.workout.get("sets", 1)))
         target_reps_per_set = max(1, int(self.workout.get("reps", 1)))
@@ -1427,6 +1503,27 @@ class RaiderTrainerApp(ctk.CTk):
         ended_early = self.workout.get("ended_early", False)
         duration_sec = max(1, int(self.workout.get("duration_seconds", 1)))
         rep_feedback = self.workout.get("rep_feedback", [])
+
+        tut_total = float(self.workout.get("tut_seconds", 0.0))
+        con_total = float(self.workout.get("concentric_sec", 0.0))
+        iso_total = float(self.workout.get("isometric_sec", 0.0))
+        ecc_total = float(self.workout.get("eccentric_sec", 0.0))
+        if tut_total <= 0 and rep_feedback:
+            tut_total = sum(float(r.get("tut_seconds", 0.0)) for r in rep_feedback)
+            con_total = sum(float(r.get("concentric_sec", 0.0)) for r in rep_feedback)
+            iso_total = sum(float(r.get("isometric_sec", 0.0)) for r in rep_feedback)
+            ecc_total = sum(float(r.get("eccentric_sec", 0.0)) for r in rep_feedback)
+
+        valid_angles = [
+            float(r["peak_angle"])
+            for r in rep_feedback
+            if r.get("peak_angle") is not None
+        ]
+        avg_peak_angle = (
+            round(sum(valid_angles) / len(valid_angles), 1)
+            if valid_angles
+            else self.workout.get("avg_peak_angle")
+        )
 
         weight_parts = str(weight_str).split()
         try:
@@ -1452,11 +1549,41 @@ class RaiderTrainerApp(ctk.CTk):
             )
             form_score_text = f"{form_score}%"
             avg_sec_per_rep = round(duration_sec / total_done, 1)
-            pace_text = f"{avg_sec_per_rep}s / rep"
+            pace_text = f"{avg_sec_per_rep}s cycle / rep"
         else:
             form_score = 0
             form_score_text = "N/A"
             pace_text = "No reps logged"
+
+        if tut_total > 0 and total_done > 0:
+            tut_main_txt = f"{round(tut_total, 1)}s"
+            avg_tut_per_rep = round(tut_total / total_done, 1)
+            tut_sub_txt = f"{avg_tut_per_rep}s tension / rep"
+        else:
+            tut_main_txt = "--"
+            avg_tut_per_rep = 0.0
+            tut_sub_txt = "No tension data"
+
+        target_corr_deg = ex_cfg.get("correct_threshold")
+        is_flexion = ex_cfg.get("angle_direction", "flexion") == "flexion"
+        if avg_peak_angle is not None:
+            rom_main_txt = f"{avg_peak_angle}°"
+            if target_corr_deg is not None:
+                op_sym = "≤" if is_flexion else "≥"
+                rom_sub_txt = f"Target: {op_sym}{target_corr_deg}° peak"
+                hit_target = (
+                    avg_peak_angle <= target_corr_deg
+                    if is_flexion
+                    else avg_peak_angle >= target_corr_deg
+                )
+                rom_color = SUCCESS if hit_target else ORANGE
+            else:
+                rom_sub_txt = "Mean peak contraction"
+                rom_color = MINT
+        else:
+            rom_main_txt = "--"
+            rom_sub_txt = "No angle data"
+            rom_color = GRAY
 
         mins, secs = divmod(duration_sec, 60)
         duration_text = f"{mins}m {secs:02d}s" if mins > 0 else f"{secs}s"
@@ -1555,7 +1682,7 @@ class RaiderTrainerApp(ctk.CTk):
             text_color=GRAY
         ).pack(anchor="w", padx=25, pady=(0, 20))
 
-        # 2. TOP KPI METRIC CARDS
+        # 2. TOP KPI METRIC CARDS (6 CARDS)
         kpi_row = ctk.CTkFrame(scroll, fg_color="transparent")
         kpi_row.pack(fill="x", pady=(0, 14))
 
@@ -1569,11 +1696,18 @@ class RaiderTrainerApp(ctk.CTk):
             else (ORANGE if completion_pct >= 50 else RED)
         )
 
+        tut_color = (
+            SUCCESS if avg_tut_per_rep >= 3.0
+            else (ORANGE if avg_tut_per_rep >= 1.8 else (RED if tut_total > 0 else GRAY))
+        )
+
         kpis = [
             ("FORM SCORE", form_score_text, "Weighted accuracy", score_color),
             ("COMPLETION", f"{completion_pct}%", f"{total_done} / {planned_reps} reps", comp_color),
-            ("TOTAL VOLUME", f"{formatted_volume} {unit_label}", f"@ {weight_str} per rep", MINT),
-            ("ACTIVE DURATION", duration_text, pace_text, WHITE)
+            ("TOTAL VOLUME", f"{formatted_volume} {unit_label}", f"@ {weight_str} / rep", MINT),
+            ("TIME UNDER TENSION", tut_main_txt, tut_sub_txt, tut_color),
+            ("AVG PEAK ROM", rom_main_txt, rom_sub_txt, rom_color),
+            ("SESSION TIME", duration_text, pace_text, WHITE),
         ]
 
         for idx, (title_txt, main_val, sub_txt, val_color) in enumerate(kpis):
@@ -1582,31 +1716,118 @@ class RaiderTrainerApp(ctk.CTk):
                 side="left",
                 fill="both",
                 expand=True,
-                padx=(0 if idx == 0 else 6, 0 if idx == len(kpis) - 1 else 6)
+                padx=(0 if idx == 0 else 5, 0 if idx == len(kpis) - 1 else 5)
             )
 
             ctk.CTkLabel(
                 kpi_card,
                 text=title_txt,
-                font=("Arial", 11, "bold"),
+                font=("Arial", 10, "bold"),
                 text_color=GRAY
-            ).pack(anchor="w", padx=18, pady=(16, 4))
+            ).pack(anchor="w", padx=14, pady=(14, 4))
 
             ctk.CTkLabel(
                 kpi_card,
                 text=main_val,
-                font=("Arial", 26, "bold"),
+                font=("Arial", 22, "bold"),
                 text_color=val_color
-            ).pack(anchor="w", padx=18)
+            ).pack(anchor="w", padx=14)
 
             ctk.CTkLabel(
                 kpi_card,
                 text=sub_txt,
-                font=("Arial", 12),
+                font=("Arial", 11),
                 text_color=GRAY
-            ).pack(anchor="w", padx=18, pady=(2, 16))
+            ).pack(anchor="w", padx=14, pady=(2, 14))
 
-        # 3. FORM QUALITY BREAKDOWN
+        # 3. TIME UNDER TENSION & TEMPO PHASE BREAKDOWN
+        tut_card = self.card(scroll)
+        tut_card.pack(fill="x", pady=(0, 14))
+
+        tut_hdr = ctk.CTkFrame(tut_card, fg_color="transparent")
+        tut_hdr.pack(fill="x", padx=25, pady=(18, 10))
+
+        ctk.CTkLabel(
+            tut_hdr,
+            text="TIME UNDER TENSION & TEMPO PHASE BREAKDOWN",
+            font=("Arial", 14, "bold"),
+            text_color=WHITE
+        ).pack(side="left")
+
+        if tut_total > 0 and total_done > 0:
+            avg_c = round(con_total / total_done, 1)
+            avg_i = round(iso_total / total_done, 1)
+            avg_e = round(ecc_total / total_done, 1)
+            tempo_badge_txt = f"Avg Rep Tempo: {avg_c}s Lift : {avg_i}s Hold : {avg_e}s Lower"
+        else:
+            tempo_badge_txt = "Legacy session (phase timing not recorded)"
+
+        ctk.CTkLabel(
+            tut_hdr,
+            text=tempo_badge_txt,
+            font=("Arial", 12, "bold"),
+            text_color=MINT if tut_total > 0 else GRAY
+        ).pack(side="right")
+
+        phase_row = ctk.CTkFrame(tut_card, fg_color="transparent")
+        phase_row.pack(fill="x", padx=25, pady=(0, 18))
+
+        phase_sum = max(0.01, con_total + iso_total + ecc_total)
+        phase_items = [
+            (
+                "CONCENTRIC (LIFT)",
+                round(con_total, 1),
+                round((con_total / phase_sum) * 100) if tut_total > 0 else 0,
+                MINT,
+                "#162E25"
+            ),
+            (
+                "ISOMETRIC HOLD (PEAK)",
+                round(iso_total, 1),
+                round((iso_total / phase_sum) * 100) if tut_total > 0 else 0,
+                SUCCESS,
+                "#183A2D"
+            ),
+            (
+                "ECCENTRIC (LOWERING)",
+                round(ecc_total, 1),
+                round((ecc_total / phase_sum) * 100) if tut_total > 0 else 0,
+                ORANGE,
+                "#3D311C"
+            ),
+        ]
+
+        for idx, (p_label, p_sec, p_pct, p_color, p_bg) in enumerate(phase_items):
+            p_box = ctk.CTkFrame(
+                phase_row,
+                fg_color=p_bg,
+                corner_radius=12,
+                border_width=1,
+                border_color=BORDER
+            )
+            p_box.pack(
+                side="left",
+                fill="x",
+                expand=True,
+                padx=(0 if idx == 0 else 6, 0 if idx == 2 else 6)
+            )
+
+            val_display = f"{p_sec}s  ({p_pct}%)" if tut_total > 0 else "--"
+            ctk.CTkLabel(
+                p_box,
+                text=val_display,
+                font=("Arial", 19, "bold"),
+                text_color=p_color
+            ).pack(anchor="w", padx=18, pady=(12, 2))
+
+            ctk.CTkLabel(
+                p_box,
+                text=p_label,
+                font=("Arial", 11, "bold"),
+                text_color=WHITE
+            ).pack(anchor="w", padx=18, pady=(0, 12))
+
+        # 4. FORM QUALITY BREAKDOWN
         breakdown_card = self.card(scroll)
         breakdown_card.pack(fill="x", pady=(0, 14))
 
@@ -1660,13 +1881,13 @@ class RaiderTrainerApp(ctk.CTk):
                 text_color=WHITE
             ).pack(anchor="w", padx=18, pady=(0, 12))
 
-        # 4. SET-BY-SET & REP-BY-REP BREAKDOWN
+        # 5. SET-BY-SET & REP-BY-REP BREAKDOWN
         sets_card = self.card(scroll)
         sets_card.pack(fill="x", pady=(0, 14))
 
         ctk.CTkLabel(
             sets_card,
-            text="SET-BY-SET PERFORMANCE",
+            text="SET-BY-SET PERFORMANCE & TENSION",
             font=("Arial", 14, "bold"),
             text_color=WHITE
         ).pack(anchor="w", padx=25, pady=(18, 10))
@@ -1677,6 +1898,7 @@ class RaiderTrainerApp(ctk.CTk):
             s_corr = sum(1 for r in s_reps if r.get("form_feedback") == "Correct")
             s_inter = sum(1 for r in s_reps if r.get("form_feedback") == "Intermediate")
             s_wrong = sum(1 for r in s_reps if r.get("form_feedback") == "Incorrect")
+            s_tut = round(sum(float(r.get("tut_seconds", 0.0)) for r in s_reps), 1)
 
             if s_done >= target_reps_per_set:
                 s_status = "COMPLETED"
@@ -1693,6 +1915,7 @@ class RaiderTrainerApp(ctk.CTk):
                 if s_done > 0
                 else "--"
             )
+            s_tut_txt = f"  •  TUT: {s_tut}s" if s_tut > 0 else ""
 
             row_frame = ctk.CTkFrame(
                 sets_card,
@@ -1709,7 +1932,7 @@ class RaiderTrainerApp(ctk.CTk):
                 text=(
                     f"Set {s_num}  •  "
                     f"{s_done} / {target_reps_per_set} reps  •  "
-                    f"Form Score: {s_score_txt}"
+                    f"Form Score: {s_score_txt}{s_tut_txt}"
                 ),
                 font=("Arial", 13, "bold"),
                 text_color=WHITE
@@ -1723,10 +1946,20 @@ class RaiderTrainerApp(ctk.CTk):
             ).pack(side="right")
 
             if s_done > 0:
-                rep_tokens = [
-                    f"Rep {r.get('rep_number')}: {r.get('form_feedback')}"
-                    for r in s_reps
-                ]
+                rep_tokens = []
+                for r in s_reps:
+                    r_tut = float(r.get("tut_seconds", 0.0))
+                    r_ang = r.get("peak_angle")
+                    meta_parts = []
+                    if r_tut > 0:
+                        meta_parts.append(f"{r_tut:.1f}s")
+                    if r_ang is not None:
+                        meta_parts.append(f"{r_ang:.0f}°")
+                    meta_str = f" [{' • '.join(meta_parts)}]" if meta_parts else ""
+                    rep_tokens.append(
+                        f"Rep {r.get('rep_number')}: {r.get('form_feedback')}{meta_str}"
+                    )
+
                 detail_str = (
                     f"Correct: {s_corr} | Mid: {s_inter} | Wrong: {s_wrong}   —   "
                     + ", ".join(rep_tokens)
@@ -1745,9 +1978,11 @@ class RaiderTrainerApp(ctk.CTk):
 
         ctk.CTkFrame(sets_card, height=12, fg_color="transparent").pack()
 
-        # 5. COACHING TAKEAWAY
+        # 6. COACHING TAKEAWAY
         insight_card = self.card(scroll)
         insight_card.pack(fill="x", pady=(0, 18))
+
+        avg_ecc_per_rep = (ecc_total / total_done) if (tut_total > 0 and total_done > 0) else 0.0
 
         if total_done == 0:
             coaching_tip = (
@@ -1763,9 +1998,15 @@ class RaiderTrainerApp(ctk.CTk):
                 f"next time to finish every set with clean form."
             )
         elif wrong > correct:
-            coaching_tip = EXERCISES.get(exercise, {}).get(
+            coaching_tip = ex_cfg.get(
                 "coaching_wrong_tip",
                 "Focus on controlled full range of motion on every repetition."
+            )
+        elif tut_total > 0 and avg_ecc_per_rep < 1.2:
+            coaching_tip = (
+                f"Your form accuracy was solid ({form_score}%), but your eccentric lowering "
+                f"averaged only {avg_ecc_per_rep:.1f}s per rep. Slow the lowering phase to "
+                f"2.0–2.5 seconds to maximize mechanical tension and joint control."
             )
         elif intermediate >= correct:
             coaching_tip = (
@@ -1774,9 +2015,14 @@ class RaiderTrainerApp(ctk.CTk):
                 "each rep to convert Intermediate reps into Correct reps."
             )
         else:
+            tut_note = (
+                f" with {round(tut_total, 1)}s total Time Under Tension ({avg_tut_per_rep}s/rep)"
+                if tut_total > 0
+                else ""
+            )
             coaching_tip = (
                 f"Strong consistency across all {target_sets} sets ({form_score}% "
-                f"form score, {formatted_volume} {unit_label} total volume). You "
+                f"form score, {formatted_volume} {unit_label} total volume{tut_note}). You "
                 f"are ready to maintain this weight or progress by 2.5–5 {unit_label}."
             )
 
@@ -1796,7 +2042,7 @@ class RaiderTrainerApp(ctk.CTk):
             justify="left"
         ).pack(anchor="w", padx=25, pady=(0, 18))
 
-        # 6. NAVIGATION BUTTONS
+        # 7. NAVIGATION BUTTONS
         nav_row = ctk.CTkFrame(scroll, fg_color="transparent")
         nav_row.pack(pady=(4, 15))
 
@@ -5277,7 +5523,7 @@ class RaiderTrainerApp(ctk.CTk):
         self.end_confirm_pending = False
         self.finish_workout(ended_early=True)
 
-    def rep_completed(self, status):
+    def rep_completed(self, status, rep_metrics=None):
         if status == "correct":
             self.workout["correct"] = int(self.workout.get("correct", 0)) + 1
             self.workout["set_correct"] = int(self.workout.get("set_correct", 0)) + 1
@@ -5306,7 +5552,7 @@ class RaiderTrainerApp(ctk.CTk):
         self.play_audio_cue(status)
 
         self.workout["current_rep"] = int(self.workout.get("current_rep", 0)) + 1
-        self.save_current_rep(status)
+        self.save_current_rep(status, rep_metrics=rep_metrics)
         self.update_workout_labels()
 
         target_reps = int(self.workout.get("reps", 1))
@@ -5680,7 +5926,7 @@ class RaiderTrainerApp(ctk.CTk):
         workspace = self.build_app_shell(
             "trends",
             "Progress & Trends",
-            "Visualize form score improvements, volume progression, and rep quality over time."
+            "Visualize form score improvements, volume progression, time under tension, and tempo phases over time."
         )
 
         controls = ctk.CTkFrame(
@@ -5716,7 +5962,7 @@ class RaiderTrainerApp(ctk.CTk):
             font=("Arial", 12, "bold")
         )
         self.trends_exercise_menu.set("All Exercises")
-        self.trends_exercise_menu.pack(side="left", padx=(0, 18))
+        self.trends_exercise_menu.pack(side="left", padx=(0, 14))
 
         ctk.CTkLabel(
             controls,
@@ -5730,6 +5976,8 @@ class RaiderTrainerApp(ctk.CTk):
             values=[
                 "Form Score (%)",
                 "Session Volume (lb)",
+                "Time Under Tension (s)",
+                "Tempo Phase Split (s)",
                 "Rep Breakdown"
             ],
             command=lambda _: self.render_progress_chart(),
@@ -5740,7 +5988,7 @@ class RaiderTrainerApp(ctk.CTk):
             unselected_color=CARD_LIGHT,
             unselected_hover_color="#29342F",
             text_color=WHITE,
-            font=("Arial", 12, "bold")
+            font=("Arial", 11, "bold")
         )
         self.trends_metric_selector.set("Form Score (%)")
         self.trends_metric_selector.pack(side="left")
@@ -5857,6 +6105,17 @@ class RaiderTrainerApp(ctk.CTk):
             wt_lb = raw_wt * 2.20462 if unit == "kg" else raw_wt
             vol_lb = round(wt_lb * tot, 1)
 
+            rep_fb = w.get("rep_feedback", [])
+            tut_s = float(w.get("tut_seconds", 0.0))
+            con_s = float(w.get("concentric_sec", 0.0))
+            iso_s = float(w.get("isometric_sec", 0.0))
+            ecc_s = float(w.get("eccentric_sec", 0.0))
+            if tut_s <= 0 and rep_fb:
+                tut_s = sum(float(r.get("tut_seconds", 0.0)) for r in rep_fb)
+                con_s = sum(float(r.get("concentric_sec", 0.0)) for r in rep_fb)
+                iso_s = sum(float(r.get("isometric_sec", 0.0)) for r in rep_fb)
+                ecc_s = sum(float(r.get("eccentric_sec", 0.0)) for r in rep_fb)
+
             series.append({
                 "index": idx,
                 "date": str(w.get("date", "")),
@@ -5867,7 +6126,12 @@ class RaiderTrainerApp(ctk.CTk):
                 "wrong": wr,
                 "total_reps": tot,
                 "score": score,
-                "volume_lb": vol_lb
+                "volume_lb": vol_lb,
+                "tut_seconds": round(tut_s, 1),
+                "concentric_sec": round(con_s, 1),
+                "isometric_sec": round(iso_s, 1),
+                "eccentric_sec": round(ecc_s, 1),
+                "avg_tut_rep": round(tut_s / tot, 1) if (tut_s > 0 and tot > 0) else 0.0,
             })
 
         for child in self.trends_summary_row.winfo_children():
@@ -5880,6 +6144,17 @@ class RaiderTrainerApp(ctk.CTk):
             )
             total_vol = round(sum(s["volume_lb"] for s in series))
             total_logged_reps = sum(s["total_reps"] for s in series)
+            total_tut_all = round(sum(s["tut_seconds"] for s in series), 1)
+            tut_sessions = [s for s in series if s["tut_seconds"] > 0]
+            avg_rep_tut = (
+                round(
+                    sum(s["tut_seconds"] for s in tut_sessions)
+                    / max(1, sum(s["total_reps"] for s in tut_sessions)),
+                    1
+                )
+                if tut_sessions
+                else 0.0
+            )
             delta_score = (
                 round(series[-1]["score"] - series[0]["score"], 1)
                 if len(series) >= 2
@@ -5894,6 +6169,8 @@ class RaiderTrainerApp(ctk.CTk):
             avg_score = 0
             total_vol = 0
             total_logged_reps = 0
+            total_tut_all = 0.0
+            avg_rep_tut = 0.0
             delta_score = 0.0
             delta_prefix = ""
             delta_color = GRAY
@@ -5916,7 +6193,13 @@ class RaiderTrainerApp(ctk.CTk):
                 f"{total_vol:,} lb" if series else "--",
                 f"{total_logged_reps} total reps",
                 SUCCESS
-            )
+            ),
+            (
+                "CUMULATIVE TENSION",
+                f"{total_tut_all}s" if total_tut_all > 0 else "--",
+                f"Avg {avg_rep_tut}s / rep" if total_tut_all > 0 else "Track a session for TUT",
+                ORANGE if total_tut_all > 0 else GRAY
+            ),
         ]
 
         for idx, (s_title, s_val, s_sub, s_color) in enumerate(summary_items):
@@ -5925,26 +6208,26 @@ class RaiderTrainerApp(ctk.CTk):
                 side="left",
                 fill="x",
                 expand=True,
-                padx=(0 if idx == 0 else 8, 0 if idx == 2 else 8)
+                padx=(0 if idx == 0 else 6, 0 if idx == 3 else 6)
             )
             ctk.CTkLabel(
                 s_card,
                 text=s_title,
                 font=("Arial", 10, "bold"),
                 text_color=GRAY
-            ).pack(anchor="w", padx=18, pady=(10, 2))
+            ).pack(anchor="w", padx=16, pady=(10, 2))
             ctk.CTkLabel(
                 s_card,
                 text=s_val,
-                font=("Arial", 22, "bold"),
+                font=("Arial", 21, "bold"),
                 text_color=s_color
-            ).pack(anchor="w", padx=18)
+            ).pack(anchor="w", padx=16)
             ctk.CTkLabel(
                 s_card,
                 text=s_sub,
                 font=("Arial", 11),
                 text_color=GRAY
-            ).pack(anchor="w", padx=18, pady=(1, 10))
+            ).pack(anchor="w", padx=16, pady=(1, 10))
 
         canvas = self.trends_canvas
         canvas.delete("all")
@@ -5993,6 +6276,27 @@ class RaiderTrainerApp(ctk.CTk):
             step = y_max / 4.0
             y_ticks = [round(step * k) for k in range(5)]
             y_suffix = ""
+        elif metric_mode == "Time Under Tension (s)":
+            self.trends_chart_title.configure(
+                text=f"TIME UNDER TENSION (SECONDS)  •  {exercise_filter.upper()}"
+            )
+            raw_max = max((s["tut_seconds"] for s in series), default=10.0)
+            y_max = max(10.0, math.ceil(raw_max * 1.15 / 5.0) * 5.0)
+            step = y_max / 4.0
+            y_ticks = [round(step * k) for k in range(5)]
+            y_suffix = "s"
+        elif metric_mode == "Tempo Phase Split (s)":
+            self.trends_chart_title.configure(
+                text=f"TEMPO PHASE BREAKDOWN (SECONDS)  •  {exercise_filter.upper()}"
+            )
+            raw_max = max(
+                (s["concentric_sec"] + s["isometric_sec"] + s["eccentric_sec"] for s in series),
+                default=10.0
+            )
+            y_max = max(10.0, math.ceil(raw_max * 1.15 / 5.0) * 5.0)
+            step = y_max / 4.0
+            y_ticks = [round(step * k) for k in range(5)]
+            y_suffix = "s"
         else:
             self.trends_chart_title.configure(
                 text=f"REP QUALITY BREAKDOWN  •  {exercise_filter.upper()}"
@@ -6066,16 +6370,25 @@ class RaiderTrainerApp(ctk.CTk):
                 )
             )
 
-        if metric_mode == "Rep Breakdown":
+        if metric_mode in ("Rep Breakdown", "Tempo Phase Split (s)"):
             slot_w = plot_w / max(1, n)
             bar_w = max(14, min(46, slot_w * 0.56))
 
-            legend_items = [
-                ("Correct", SUCCESS),
-                ("Intermediate", ORANGE),
-                ("Wrong", RED)
-            ]
-            lx = pad_left + plot_w - 255
+            if metric_mode == "Rep Breakdown":
+                legend_items = [
+                    ("Correct", SUCCESS),
+                    ("Intermediate", ORANGE),
+                    ("Wrong", RED)
+                ]
+                lx = pad_left + plot_w - 255
+            else:
+                legend_items = [
+                    ("Concentric", MINT),
+                    ("Iso Hold", SUCCESS),
+                    ("Eccentric", ORANGE)
+                ]
+                lx = pad_left + plot_w - 265
+
             for lbl, col in legend_items:
                 canvas.create_rectangle(
                     lx,
@@ -6093,7 +6406,7 @@ class RaiderTrainerApp(ctk.CTk):
                     font=("Arial", 10, "bold"),
                     anchor="w"
                 )
-                lx += 88
+                lx += 90
 
             for idx, s in enumerate(series):
                 cx = pad_left + (idx + 0.5) * slot_w
@@ -6102,15 +6415,33 @@ class RaiderTrainerApp(ctk.CTk):
                 y_cursor = pad_top + plot_h
                 tag = f"bar_{idx}"
 
-                segments = [
-                    (s["correct"], SUCCESS),
-                    (s["intermediate"], ORANGE),
-                    (s["wrong"], RED)
-                ]
-                for count_val, seg_color in segments:
-                    if count_val <= 0:
+                if metric_mode == "Rep Breakdown":
+                    segments = [
+                        (s["correct"], SUCCESS),
+                        (s["intermediate"], ORANGE),
+                        (s["wrong"], RED)
+                    ]
+                    hover_txt = (
+                        f"{s['date']} • {s['exercise']} ({s['weight']}): "
+                        f"{s['correct']} Correct, {s['intermediate']} Mid, {s['wrong']} Wrong "
+                        f"({s['score']}%)"
+                    )
+                else:
+                    segments = [
+                        (s["concentric_sec"], MINT),
+                        (s["isometric_sec"], SUCCESS),
+                        (s["eccentric_sec"], ORANGE)
+                    ]
+                    hover_txt = (
+                        f"{s['date']} • {s['exercise']} ({s['weight']}): "
+                        f"{s['concentric_sec']}s Lift, {s['isometric_sec']}s Hold, "
+                        f"{s['eccentric_sec']}s Lower (Total TUT: {s['tut_seconds']}s)"
+                    )
+
+                for seg_val, seg_color in segments:
+                    if seg_val <= 0:
                         continue
-                    seg_h = (count_val / y_max) * plot_h
+                    seg_h = (seg_val / y_max) * plot_h
                     canvas.create_rectangle(
                         x1,
                         y_cursor - seg_h,
@@ -6142,24 +6473,23 @@ class RaiderTrainerApp(ctk.CTk):
                     font=("Arial", 10)
                 )
 
-                hover_txt = (
-                    f"{s['date']} • {s['exercise']} ({s['weight']}): "
-                    f"{s['correct']} Correct, {s['intermediate']} Mid, {s['wrong']} Wrong "
-                    f"({s['score']}%)"
-                )
                 bind_hover(tag, hover_txt)
 
         else:
             coords = []
             for idx, s in enumerate(series):
-                val = (
-                    s["score"]
-                    if metric_mode == "Form Score (%)"
-                    else s["volume_lb"]
-                )
+                if metric_mode == "Form Score (%)":
+                    val = s["score"]
+                elif metric_mode == "Session Volume (lb)":
+                    val = s["volume_lb"]
+                else:
+                    val = s["tut_seconds"]
                 x_pos = get_x(idx)
                 y_pos = pad_top + plot_h - ((val / y_max) * plot_h)
                 coords.append((x_pos, y_pos, s, val))
+
+            line_col = ORANGE if metric_mode == "Time Under Tension (s)" else SUCCESS
+            fill_col = "#2A2316" if metric_mode == "Time Under Tension (s)" else "#162922"
 
             if len(coords) >= 2:
                 poly_pts = [pad_left, pad_top + plot_h]
@@ -6168,7 +6498,7 @@ class RaiderTrainerApp(ctk.CTk):
                 poly_pts.extend([coords[-1][0], pad_top + plot_h])
                 canvas.create_polygon(
                     poly_pts,
-                    fill="#162922",
+                    fill=fill_col,
                     outline=""
                 )
 
@@ -6177,7 +6507,7 @@ class RaiderTrainerApp(ctk.CTk):
                     line_pts.extend([x_p, y_p])
                 canvas.create_line(
                     line_pts,
-                    fill=SUCCESS,
+                    fill=line_col,
                     width=3,
                     smooth=False
                 )
@@ -6220,11 +6550,13 @@ class RaiderTrainerApp(ctk.CTk):
                         font=("Arial", 10)
                     )
 
-                metric_str = (
-                    f"{val}% Form Score"
-                    if metric_mode == "Form Score (%)"
-                    else f"{val} lb Volume"
-                )
+                if metric_mode == "Form Score (%)":
+                    metric_str = f"{val}% Form Score"
+                elif metric_mode == "Session Volume (lb)":
+                    metric_str = f"{val} lb Volume"
+                else:
+                    metric_str = f"{val}s TUT ({s['avg_tut_rep']}s/rep)"
+
                 hover_txt = (
                     f"{s['date']} • {s['exercise']} ({s['weight']}): "
                     f"{metric_str} ({s['total_reps']} reps)"

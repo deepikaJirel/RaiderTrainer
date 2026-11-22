@@ -140,71 +140,70 @@ class DataStore:
             },
         }
 
-    @staticmethod
-    def normalize_workout_record(record):
+    def normalize_workout_record(self, record):
         if not isinstance(record, dict):
             record = {}
-
-        correct = int(record.get("correct", 0))
-        intermediate = int(record.get("intermediate", 0))
-        wrong = int(record.get("wrong", 0))
-        sets = max(1, int(record.get("sets", 1)))
-        reps = max(1, int(record.get("reps", 1)))
-        rest = max(1, int(record.get("rest", 30)))
-        sets_skipped = max(0, int(record.get("sets_skipped", 0)))
-        ended_early = bool(record.get("ended_early", False))
-        total_done = correct + intermediate + wrong
-
-        if "completed" in record:
-            completed = bool(record["completed"])
-        else:
-            completed = (
-                not ended_early
-                and sets_skipped == 0
-                and total_done >= (sets * reps)
-            )
-
         raw_feedback = record.get("rep_feedback", [])
-        rep_feedback = raw_feedback if isinstance(raw_feedback, list) else []
+        clean_feedback = []
+        if isinstance(raw_feedback, list):
+            for entry in raw_feedback:
+                if isinstance(entry, dict):
+                    clean_feedback.append({
+                        "set_number": int(entry.get("set_number", 1)),
+                        "rep_number": int(entry.get("rep_number", 1)),
+                        "form_feedback": str(entry.get("form_feedback", "Correct")),
+                        "tut_seconds": round(float(entry.get("tut_seconds", 0.0)), 2),
+                        "concentric_sec": round(float(entry.get("concentric_sec", 0.0)), 2),
+                        "isometric_sec": round(float(entry.get("isometric_sec", 0.0)), 2),
+                        "eccentric_sec": round(float(entry.get("eccentric_sec", 0.0)), 2),
+                        "peak_angle": (
+                            round(float(entry["peak_angle"]), 1)
+                            if entry.get("peak_angle") is not None
+                            else None
+                        ),
+                    })
 
         return {
-            "session_id": str(record.get("session_id", secrets.token_hex(8))),
-            "username": str(record.get("username", "unknown")),
+            "session_id": str(record.get("session_id") or secrets.token_hex(8)),
+            "username": str(record.get("username", "")),
             "date": str(record.get("date", datetime.now().strftime("%m/%d/%Y"))),
-            "exercise": str(record.get("exercise", EXERCISE_NAMES[0])),
+            "exercise": str(record.get("exercise", "")),
             "weight": str(record.get("weight", "0 lb")),
-            "reps": reps,
-            "sets": sets,
-            "rest": rest,
-            "correct": correct,
-            "intermediate": intermediate,
-            "wrong": wrong,
-            "completed": completed,
-            "ended_early": ended_early,
-            "sets_skipped": sets_skipped,
-            "duration_seconds": max(1, int(record.get("duration_seconds", 1))),
-            "rep_feedback": rep_feedback
+            "reps": int(record.get("reps", 1)),
+            "sets": int(record.get("sets", 1)),
+            "rest": int(record.get("rest", 30)),
+            "correct": int(record.get("correct", 0)),
+            "intermediate": int(record.get("intermediate", 0)),
+            "wrong": int(record.get("wrong", 0)),
+            "completed": bool(record.get("completed", True)),
+            "ended_early": bool(record.get("ended_early", False)),
+            "sets_skipped": int(record.get("sets_skipped", 0)),
+            "duration_seconds": int(record.get("duration_seconds", 0)),
+            "tut_seconds": round(float(record.get("tut_seconds", 0.0)), 2),
+            "concentric_sec": round(float(record.get("concentric_sec", 0.0)), 2),
+            "isometric_sec": round(float(record.get("isometric_sec", 0.0)), 2),
+            "eccentric_sec": round(float(record.get("eccentric_sec", 0.0)), 2),
+            "avg_peak_angle": (
+                round(float(record["avg_peak_angle"]), 1)
+                if record.get("avg_peak_angle") is not None
+                else None
+            ),
+            "rep_feedback": clean_feedback,
         }
 
-    @staticmethod
-    def normalize_routine_record(record):
+    def normalize_routine_record(self, record):
         if not isinstance(record, dict):
             record = {}
-
-        exercise = str(record.get("exercise", EXERCISE_NAMES[0]))
-        if exercise not in EXERCISE_NAMES:
-            exercise = EXERCISE_NAMES[0]
-
         return {
-            "id": str(record.get("id", secrets.token_hex(8))),
-            "username": str(record.get("username", "unknown")),
-            "name": str(record.get("name", "Custom Preset")).strip() or "Custom Preset",
-            "exercise": exercise,
+            "routine_id": str(record.get("routine_id") or secrets.token_hex(8)),
+            "username": str(record.get("username", "")),
+            "name": str(record.get("name", "Custom Routine")),
+            "exercise": str(record.get("exercise", "Bicep Curl")),
             "weight": str(record.get("weight", "10 lb")),
-            "reps": max(1, int(record.get("reps", 10))),
-            "rest": max(1, int(record.get("rest", 30))),
-            "sets": max(1, int(record.get("sets", 3))),
-            "created_at": str(record.get("created_at", datetime.now().strftime("%m/%d/%Y")))
+            "reps": int(record.get("reps", 10)),
+            "sets": int(record.get("sets", 3)),
+            "rest": int(record.get("rest", 30)),
+            "created_at": str(record.get("created_at", datetime.now().strftime("%m/%d/%Y"))),
         }
 
     # -----------------------------------------------------
