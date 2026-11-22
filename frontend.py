@@ -5486,9 +5486,11 @@ class RaiderTrainerApp(ctk.CTk):
                 tab_body,
                 text=heading,
                 font=("Arial", 12, "bold"),
-                text_color=accent
-            ).pack(anchor="w", padx=16, pady=(14, 10))
+                text_color=accent,
+                anchor="w"
+            ).pack(fill="x", padx=16, pady=(14, 10))
 
+            step_labels = []
             for idx, step_text in enumerate(items, start=1):
                 step_box = ctk.CTkFrame(
                     tab_body,
@@ -5497,17 +5499,33 @@ class RaiderTrainerApp(ctk.CTk):
                     border_width=1,
                     border_color=BORDER
                 )
-                step_box.pack(fill="x", padx=14, pady=5)
+                step_box.pack(fill="x", padx=12, pady=5)
 
                 prefix = "✕" if selected_tab == "Mistakes" else f"{idx}."
-                ctk.CTkLabel(
+                lbl = ctk.CTkLabel(
                     step_box,
                     text=f"{prefix}  {step_text}",
                     font=("Arial", 13),
                     text_color=WHITE,
-                    wraplength=415,
+                    wraplength=365,
+                    anchor="w",
                     justify="left"
-                ).pack(anchor="w", padx=14, pady=10)
+                )
+                lbl.pack(fill="x", padx=14, pady=10)
+                step_labels.append(lbl)
+
+            def _sync_step_wrap(_event=None, labels=step_labels):
+                if not tab_body.winfo_exists():
+                    return
+                avail_w = tab_body.winfo_width()
+                if avail_w > 120:
+                    target_wrap = max(240, avail_w - 64)
+                    for step_lbl in labels:
+                        if step_lbl.winfo_exists():
+                            step_lbl.configure(wraplength=target_wrap)
+
+            tab_body.bind("<Configure>", _sync_step_wrap)
+            tab_body.after(20, _sync_step_wrap)
 
         tab_selector.configure(command=render_guide_tab)
         render_guide_tab("Setup")
