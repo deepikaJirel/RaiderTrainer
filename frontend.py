@@ -25,6 +25,7 @@ from core.exercises import (
 from core.audio_engine import play_cue
 from core.storage import DataStore
 from core.mannequin_3d import render_mannequin_3d
+from core.hud_overlay import render_biomechanical_hud
 
 
 # =========================================================
@@ -105,6 +106,7 @@ class RaiderTrainerApp(ctk.CTk):
         self.available_cameras = None
         self.mirror_camera = True
         self.audio_cues_enabled = True
+        self.show_mini_form_ref = True
 
         self.logo = self.load_logo()
 
@@ -1117,6 +1119,16 @@ class RaiderTrainerApp(ctk.CTk):
         result = results[0] if results else None
         exercise = self.workout.get("exercise", "")
 
+        points = None
+        confs = None
+        left_angle = None
+        right_angle = None
+
+        if result is not None and result.keypoints is not None and result.keypoints.xy.shape[0] > 0:
+            points = result.keypoints.xy[0].cpu().numpy()
+            if result.keypoints.conf is not None and result.keypoints.conf.shape[0] > 0:
+                confs = result.keypoints.conf[0].cpu().numpy()
+
         # Phase 1: Pre-set keypoint & framing calibration check
         if not self.calibration_passed:
             is_framed, cal_msg = self.evaluate_framing_calibration(
@@ -1124,8 +1136,8 @@ class RaiderTrainerApp(ctk.CTk):
                 exercise
             )
 
-            if result is not None:
-                frame = result.plot()
+            if points is not None and EXERCISES.get(exercise) is not None:
+                left_angle, right_angle = compute_exercise_angles(exercise, points)
 
             if is_framed:
                 if self.calibration_hold_start is None:
@@ -1180,40 +1192,34 @@ class RaiderTrainerApp(ctk.CTk):
             body_visible = False
             cfg = EXERCISES.get(exercise)
 
-            if result is not None and result.keypoints is not None and cfg is not None:
-                keypoints = result.keypoints.xy
+            if points is not None and cfg is not None:
+                required = points[cfg["calibration_indices"]]
 
-                if keypoints.shape[0] > 0:
-                    points = keypoints[0].cpu().numpy()
-                    required = points[cfg["calibration_indices"]]
+                if (required > 0).all():
+                    body_visible = True
+                    left_angle, right_angle = compute_exercise_angles(
+                        exercise,
+                        points
+                    )
 
-                    if (required > 0).all():
-                        body_visible = True
-                        left_angle, right_angle = compute_exercise_angles(
-                            exercise,
-                            points
+                    cue_text, cue_color = self.evaluate_live_form_cue(
+                        exercise,
+                        points,
+                        left_angle,
+                        right_angle
+                    )
+                    if getattr(self, "pose_feedback_label", None) is not None:
+                        self.pose_feedback_label.configure(
+                            text=cue_text,
+                            text_color=cue_color
                         )
 
-                        cue_text, cue_color = self.evaluate_live_form_cue(
-                            exercise,
-                            points,
-                            left_angle,
-                            right_angle
-                        )
-                        if getattr(self, "pose_feedback_label", None) is not None:
-                            self.pose_feedback_label.configure(
-                                text=cue_text,
-                                text_color=cue_color
-                            )
-
-                        try:
-                            self.count_pose_rep(left_angle, right_angle)
-                        except Exception as rep_error:
-                            print("Rep tracking error:", rep_error)
-                        if not self.pose_tracking_active:
-                            return
-
-                frame = result.plot()
+                    try:
+                        self.count_pose_rep(left_angle, right_angle)
+                    except Exception as rep_error:
+                        print("Rep tracking error:", rep_error)
+                    if not self.pose_tracking_active:
+                        return
 
             if (
                 not body_visible
@@ -1228,6 +1234,18 @@ class RaiderTrainerApp(ctk.CTk):
                     text=missing_msg,
                     text_color=ORANGE
                 )
+
+        # Render custom biomechanical HUD (glowing tracked joints, angle arcs, ROM gauge, mini ref)
+        frame = render_biomechanical_hud(
+            frame,
+            exercise_name=exercise,
+            points=points,
+            confs=confs,
+            left_angle=left_angle,
+            right_angle=right_angle,
+            show_mini_ref=self.show_mini_form_ref,
+            body_profile=self.get_user_body_profile(),
+        )
 
         frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         image = Image.fromarray(frame)
@@ -4839,6 +4857,22 @@ class RaiderTrainerApp(ctk.CTk):
     # ACTIVE WORKOUT
     # =====================================================
 
+    # =====================================================
+    # ACTIVE WORKOUT
+    # =====================================================
+
+    def toggle_mini_form_ref(self):
+        self.show_mini_form_ref = not self.show_mini_form_ref
+        if (
+            getattr(self, "mini_ref_btn", None) is not None
+            and self.mini_ref_btn.winfo_exists()
+        ):
+            self.mini_ref_btn.configure(
+                text=f"MINI REF: {'ON' if self.show_mini_form_ref else 'OFF'}",
+                fg_color="#183A2D" if self.show_mini_form_ref else CARD_LIGHT,
+                text_color=MINT if self.show_mini_form_ref else GRAY,
+            )
+
     def show_active_workout(self):
         self.clear_screen()
 
@@ -4928,6 +4962,22 @@ class RaiderTrainerApp(ctk.CTk):
             font=("Arial", 11, "bold")
         )
         self.audio_toggle_btn.pack(side="right", padx=(0, 8))
+
+        self.mini_ref_btn = ctk.CTkButton(
+            camera_header,
+            text=f"MINI REF: {'ON' if self.show_mini_form_ref else 'OFF'}",
+            command=self.toggle_mini_form_ref,
+            width=118,
+            height=32,
+            corner_radius=8,
+            fg_color="#183A2D" if self.show_mini_form_ref else CARD_LIGHT,
+            hover_color="#29342F",
+            border_width=1,
+            border_color=BORDER,
+            text_color=MINT if self.show_mini_form_ref else GRAY,
+            font=("Arial", 11, "bold")
+        )
+        self.mini_ref_btn.pack(side="right", padx=(0, 8))
 
         self.camera_selector = ctk.CTkOptionMenu(
             camera_header,
