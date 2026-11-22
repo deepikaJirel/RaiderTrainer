@@ -6512,38 +6512,186 @@ class RaiderTrainerApp(ctk.CTk):
     # PROGRESS & TRENDS CHARTS
     # =====================================================
 
+    def _parse_workout_dt(self, rec):
+        raw = (
+            rec.get("timestamp")
+            or rec.get("completed_at")
+            or rec.get("date")
+            or ""
+        )
+        if not raw:
+            return None
+        s = str(raw).strip()
+        for fmt in (
+            "%Y-%m-%d %H:%M:%S",
+            "%Y-%m-%dT%H:%M:%S",
+            "%Y-%m-%d %H:%M",
+            "%Y-%m-%d",
+            "%m/%d/%Y %H:%M:%S",
+            "%m/%d/%Y %H:%M",
+            "%m/%d/%Y",
+        ):
+            try:
+                return datetime.strptime(s[:19], fmt)
+            except ValueError:
+                continue
+        try:
+            return datetime.fromisoformat(s)
+        except ValueError:
+            return None
+
+    def _parse_weight_lb(self, weight_val):
+        if weight_val is None:
+            return 0.0
+        if isinstance(weight_val, (int, float)):
+            return float(weight_val)
+        m = re.search(r"(\d+(?:\.\d+)?)", str(weight_val))
+        if not m:
+            return 0.0
+        val = float(m.group(1))
+        if "kg" in str(weight_val).lower():
+            val *= 2.20462
+        return val
+
+    def _extract_analytics_session(self, rec, seq_idx=0):
+        user = rec.get("username") or rec.get("user") or ""
+        exercise = rec.get("exercise") or "Unknown"
+        dt = self._parse_workout_dt(rec)
+
+        correct = int(rec.get("correct", rec.get("correct_reps", 0)))
+        intermediate = int(rec.get("intermediate", 0))
+        wrong = int(rec.get("wrong", rec.get("wrong_reps", 0)))
+        total = correct + intermediate + wrong
+
+        raw_score = rec.get("score") if rec.get("score") is not None else rec.get("form_score")
+        if raw_score is not None:
+            score = float(raw_score)
+        else:
+            score = (((correct + 0.5 * intermediate) / total) * 100.0) if total > 0 else 0.0
+
+        weight_lb = self._parse_weight_lb(rec.get("weight"))
+        volume = float(rec.get("volume") or (weight_lb * total))
+
+        rep_fb = rec.get("rep_feedback", [])
+        tut = float(
+            rec.get("tut_seconds")
+            or rec.get("tut")
+            or rec.get("time_under_tension")
+            or 0.0
+        )
+        conc_total = float(rec.get("concentric_sec") or 0.0)
+        iso_total = float(rec.get("isometric_sec") or 0.0)
+        ecc_total = float(rec.get("eccentric_sec") or 0.0)
+
+        if tut <= 0.0 and rep_fb:
+            tut = sum(float(r.get("tut_seconds", 0.0)) for r in rep_fb)
+            conc_total = sum(float(r.get("concentric_sec", 0.0)) for r in rep_fb)
+            iso_total = sum(float(r.get("isometric_sec", 0.0)) for r in rep_fb)
+            ecc_total = sum(float(r.get("eccentric_sec", 0.0)) for r in rep_fb)
+
+        if total > 0 and (conc_total > 0 or ecc_total > 0):
+            conc_avg = conc_total / total
+            ecc_avg = ecc_total / total
+        elif total > 0 and tut > 0:
+            avg_rep = tut / total
+            conc_avg = avg_rep * 0.42
+            ecc_avg = avg_rep * 0.58
+            conc_total = tut * 0.42
+            ecc_total = tut * 0.58
+        else:
+            conc_avg = float(rec.get("concentric_avg") or rec.get("concentric_time") or 0.0)
+            ecc_avg = float(rec.get("eccentric_avg") or rec.get("eccentric_time") or 0.0)
+
+        has_time = (
+            dt is not None
+            and (dt.hour != 0 or dt.minute != 0 or dt.second != 0)
+        )
+
+        return {
+            "seq_idx": seq_idx,
+            "username": user,
+            "exercise": exercise,
+            "dt": dt,
+            "date_str": dt.strftime("%Y-%m-%d") if dt else str(rec.get("date", ""))[:10],
+            "short_date": dt.strftime("%m/%d") if dt else str(rec.get("date", ""))[:5],
+            "short_dt": dt.strftime("%m/%d %H:%M") if has_time else (dt.strftime("%m/%d") if dt else str(rec.get("date", ""))[:10]),
+            "full_dt": (
+                dt.strftime("%b %d, %Y • %I:%M %p")
+                if has_time
+                else (dt.strftime("%b %d, %Y") if dt else str(rec.get("date", "N/A")))
+            ),
+            "score": round(max(0.0, min(100.0, score)), 1),
+            "correct": correct,
+            "intermediate": intermediate,
+            "wrong": wrong,
+            "total": total,
+            "weight_lb": round(weight_lb, 1),
+            "volume": round(volume, 1),
+            "tut": round(tut, 1),
+            "conc_total": round(conc_total, 1),
+            "iso_total": round(iso_total, 1),
+            "ecc_total": round(ecc_total, 1),
+            "conc": round(conc_avg, 2),
+            "ecc": round(ecc_avg, 2),
+        }
+
     def show_progress_trends(self):
         self.clear_screen()
 
         workspace = self.build_app_shell(
             "trends",
             "Progress & Trends",
-            "Visualize form score improvements, volume progression, time under tension, and tempo phases over time."
+            "Analyze form progression, volume load, time under tension, tempo balance, and personal records."
         )
 
-        controls = ctk.CTkFrame(
+        user_sessions = []
+        for idx, raw in enumerate(self.history):
+            item = self._extract_analytics_session(raw, seq_idx=idx)
+            if not self.current_user or item["username"] == self.current_user:
+                user_sessions.append(item)
+
+        user_sessions.sort(key=lambda s: (s["dt"] or datetime.min, s["seq_idx"]))
+        self._all_user_analytics = user_sessions
+
+        self.analytics_exercise_var = ctk.StringVar(value="All Exercises")
+        self.analytics_timeframe_var = ctk.StringVar(value="ALL")
+        self.analytics_metric_var = ctk.StringVar(value="Form Score (%)")
+        self.analytics_day_var = ctk.StringVar(value="All Dates")
+        self.analytics_show_ma_var = ctk.BooleanVar(value=True)
+        self.analytics_show_target_var = ctk.BooleanVar(value=True)
+        self.analytics_hide_zero_var = ctk.BooleanVar(value=False)
+
+        main = ctk.CTkScrollableFrame(
             workspace,
-            fg_color="transparent"
+            fg_color="transparent",
+            scrollbar_button_color=CARD_LIGHT,
+            scrollbar_button_hover_color=GREEN,
         )
-        controls.pack(
-            fill="x",
-            padx=36,
-            pady=(4, 10)
-        )
+        main.pack(fill="both", expand=True, padx=36, pady=(4, 20))
 
+        # ---- Control Bar Card (Filters, Timeframe, Custom Dates, Overlays) ----
+        ctrl_card = self.card(main)
+        ctrl_card.pack(fill="x", pady=(0, 14))
+
+        top_controls = ctk.CTkFrame(ctrl_card, fg_color="transparent")
+        top_controls.pack(fill="x", padx=16, pady=(12, 8))
+
+        # Exercise selector
         ctk.CTkLabel(
-            controls,
+            top_controls,
             text="Exercise:",
             font=("Arial", 12, "bold"),
-            text_color=GRAY
-        ).pack(side="left", padx=(0, 8))
+            text_color=GRAY,
+        ).pack(side="left", padx=(0, 6))
 
-        self.trends_exercise_menu = ctk.CTkOptionMenu(
-            controls,
-            values=["All Exercises"] + EXERCISE_NAMES,
-            command=lambda _: self.render_progress_chart(),
+        ex_options = ["All Exercises"] + list(EXERCISE_NAMES)
+        self.analytics_ex_menu = ctk.CTkOptionMenu(
+            top_controls,
+            variable=self.analytics_exercise_var,
+            values=ex_options,
+            command=lambda _: self.refresh_analytics_view(),
             width=165,
-            height=38,
+            height=32,
             corner_radius=8,
             fg_color=CARD_LIGHT,
             button_color=GREEN,
@@ -6551,609 +6699,932 @@ class RaiderTrainerApp(ctk.CTk):
             dropdown_fg_color=CARD,
             dropdown_hover_color=CARD_LIGHT,
             text_color=WHITE,
-            font=("Arial", 12, "bold")
-        )
-        self.trends_exercise_menu.set("All Exercises")
-        self.trends_exercise_menu.pack(side="left", padx=(0, 14))
-
-        ctk.CTkLabel(
-            controls,
-            text="Chart Metric:",
             font=("Arial", 12, "bold"),
-            text_color=GRAY
-        ).pack(side="left", padx=(0, 8))
+        )
+        self.analytics_ex_menu.pack(side="left", padx=(0, 16))
 
-        self.trends_metric_selector = ctk.CTkSegmentedButton(
-            controls,
+        # Metric selector
+        ctk.CTkLabel(
+            top_controls,
+            text="Metric:",
+            font=("Arial", 12, "bold"),
+            text_color=GRAY,
+        ).pack(side="left", padx=(0, 6))
+
+        metric_seg = ctk.CTkSegmentedButton(
+            top_controls,
             values=[
                 "Form Score (%)",
-                "Session Volume (lb)",
-                "Time Under Tension (s)",
-                "Tempo Phase Split (s)",
-                "Rep Breakdown"
+                "Volume (lb)",
+                "Tension (s)",
+                "Tempo Split (s)",
+                "Rep Breakdown",
             ],
-            command=lambda _: self.render_progress_chart(),
-            height=38,
+            variable=self.analytics_metric_var,
+            command=lambda _: self.refresh_analytics_view(),
+            height=32,
             fg_color=CARD_LIGHT,
             selected_color=GREEN,
             selected_hover_color=GREEN_HOVER,
             unselected_color=CARD_LIGHT,
-            unselected_hover_color="#29342F",
+            unselected_hover_color="#25312C",
             text_color=WHITE,
-            font=("Arial", 11, "bold")
+            font=("Arial", 11, "bold"),
         )
-        self.trends_metric_selector.set("Form Score (%)")
-        self.trends_metric_selector.pack(side="left")
+        metric_seg.pack(side="left", fill="x", expand=True)
 
-        self.trends_summary_row = ctk.CTkFrame(
-            workspace,
-            fg_color="transparent"
-        )
-        self.trends_summary_row.pack(
-            fill="x",
-            padx=36,
-            pady=(0, 12)
-        )
+        # Second row: Timeframe pills, Specific Date jump, Custom From/To dates, and Export
+        sub_controls = ctk.CTkFrame(ctrl_card, fg_color="transparent")
+        sub_controls.pack(fill="x", padx=16, pady=(0, 10))
 
-        chart_card = self.card(workspace)
-        chart_card.pack(
-            fill="both",
-            expand=True,
-            padx=36,
-            pady=(0, 24)
-        )
-
-        chart_header = ctk.CTkFrame(
-            chart_card,
-            fg_color="transparent"
-        )
-        chart_header.pack(
-            fill="x",
-            padx=24,
-            pady=(16, 4)
-        )
-
-        self.trends_chart_title = ctk.CTkLabel(
-            chart_header,
-            text="FORM SCORE PROGRESSION",
-            font=("Arial", 15, "bold"),
-            text_color=WHITE
-        )
-        self.trends_chart_title.pack(side="left")
-
-        self.trends_hover_label = ctk.CTkLabel(
-            chart_header,
-            text="Hover over any point or bar to inspect session details.",
+        ctk.CTkLabel(
+            sub_controls,
+            text="Range:",
             font=("Arial", 12, "bold"),
-            text_color=MINT
-        )
-        self.trends_hover_label.pack(side="right")
+            text_color=GRAY,
+        ).pack(side="left", padx=(0, 6))
 
-        self.trends_canvas = ctk.CTkCanvas(
-            chart_card,
-            bg=CARD,
-            highlightthickness=0
-        )
-        self.trends_canvas.pack(
-            fill="both",
-            expand=True,
-            padx=20,
-            pady=(4, 18)
-        )
+        def on_timeframe_change(_val):
+            self.analytics_day_var.set("All Dates")
+            self.analytics_from_entry.delete(0, "end")
+            self.analytics_to_entry.delete(0, "end")
+            self.refresh_analytics_view()
 
-        self.trends_canvas.bind(
-            "<Configure>",
-            lambda _event: self.render_progress_chart()
+        tf_seg = ctk.CTkSegmentedButton(
+            sub_controls,
+            values=["7D", "30D", "90D", "YTD", "ALL"],
+            variable=self.analytics_timeframe_var,
+            command=on_timeframe_change,
+            width=205,
+            height=30,
+            fg_color=CARD_LIGHT,
+            selected_color=GREEN,
+            selected_hover_color=GREEN_HOVER,
+            unselected_color=CARD_LIGHT,
+            unselected_hover_color="#25312C",
+            text_color=WHITE,
+            font=("Arial", 11, "bold"),
         )
+        tf_seg.pack(side="left", padx=(0, 12))
 
-        self.after(30, self.render_progress_chart)
-
-    def render_progress_chart(self):
-        if (
-            getattr(self, "trends_canvas", None) is None
-            or not self.trends_canvas.winfo_exists()
-        ):
-            return
-
-        exercise_filter = (
-            self.trends_exercise_menu.get()
-            if getattr(self, "trends_exercise_menu", None) is not None
-            else "All Exercises"
+        # Single-day quick filter
+        unique_days = sorted(
+            {s["date_str"] for s in user_sessions if s["date_str"]},
+            reverse=True,
         )
-        metric_mode = (
-            self.trends_metric_selector.get()
-            if getattr(self, "trends_metric_selector", None) is not None
-            else "Form Score (%)"
-        )
+        day_values = ["All Dates"] + unique_days
 
-        records = [
-            w for w in self.history
-            if w.get("username") == self.current_user
-            and (
-                exercise_filter == "All Exercises"
-                or w.get("exercise") == exercise_filter
-            )
+        def on_day_selected(choice):
+            if choice != "All Dates":
+                self.analytics_from_entry.delete(0, "end")
+                self.analytics_to_entry.delete(0, "end")
+            self.refresh_analytics_view()
+
+        ctk.CTkLabel(
+            sub_controls,
+            text="Day:",
+            font=("Arial", 12, "bold"),
+            text_color=GRAY,
+        ).pack(side="left", padx=(0, 5))
+
+        self.analytics_day_menu = ctk.CTkOptionMenu(
+            sub_controls,
+            variable=self.analytics_day_var,
+            values=day_values,
+            command=on_day_selected,
+            width=120,
+            height=30,
+            corner_radius=8,
+            fg_color=CARD_LIGHT,
+            button_color="#253830",
+            button_hover_color=GREEN,
+            dropdown_fg_color=CARD,
+            text_color=WHITE,
+            font=("Arial", 11, "bold"),
+        )
+        self.analytics_day_menu.pack(side="left", padx=(0, 10))
+
+        # Custom From / To date entries
+        ctk.CTkLabel(
+            sub_controls,
+            text="From:",
+            font=("Arial", 11, "bold"),
+            text_color=GRAY,
+        ).pack(side="left", padx=(0, 4))
+
+        self.analytics_from_entry = ctk.CTkEntry(
+            sub_controls,
+            placeholder_text="YYYY-MM-DD",
+            width=94,
+            height=30,
+            corner_radius=8,
+            fg_color=CARD_LIGHT,
+            border_color=BORDER,
+            text_color=WHITE,
+            font=("Arial", 11),
+        )
+        self.analytics_from_entry.pack(side="left", padx=(0, 6))
+
+        ctk.CTkLabel(
+            sub_controls,
+            text="To:",
+            font=("Arial", 11, "bold"),
+            text_color=GRAY,
+        ).pack(side="left", padx=(0, 4))
+
+        self.analytics_to_entry = ctk.CTkEntry(
+            sub_controls,
+            placeholder_text="YYYY-MM-DD",
+            width=94,
+            height=30,
+            corner_radius=8,
+            fg_color=CARD_LIGHT,
+            border_color=BORDER,
+            text_color=WHITE,
+            font=("Arial", 11),
+        )
+        self.analytics_to_entry.pack(side="left", padx=(0, 6))
+
+        def apply_custom_dates():
+            self.analytics_day_var.set("All Dates")
+            self.refresh_analytics_view()
+
+        def reset_all_filters():
+            self.analytics_exercise_var.set("All Exercises")
+            self.analytics_timeframe_var.set("ALL")
+            self.analytics_day_var.set("All Dates")
+            self.analytics_from_entry.delete(0, "end")
+            self.analytics_to_entry.delete(0, "end")
+            self.refresh_analytics_view()
+
+        ctk.CTkButton(
+            sub_controls,
+            text="Apply",
+            command=apply_custom_dates,
+            width=54,
+            height=30,
+            corner_radius=8,
+            fg_color=GREEN,
+            hover_color=GREEN_HOVER,
+            font=("Arial", 11, "bold"),
+        ).pack(side="left", padx=(0, 4))
+
+        ctk.CTkButton(
+            sub_controls,
+            text="Reset",
+            command=reset_all_filters,
+            width=52,
+            height=30,
+            corner_radius=8,
+            fg_color=CARD_LIGHT,
+            hover_color="#2A3631",
+            text_color=GRAY,
+            font=("Arial", 11, "bold"),
+        ).pack(side="left")
+
+        # Overlay switches + Export CSV row
+        overlay_row = ctk.CTkFrame(ctrl_card, fg_color="transparent")
+        overlay_row.pack(fill="x", padx=16, pady=(0, 12))
+
+        ctk.CTkCheckBox(
+            overlay_row,
+            text="3-Session Moving Avg",
+            variable=self.analytics_show_ma_var,
+            command=self.refresh_analytics_view,
+            checkbox_width=18,
+            checkbox_height=18,
+            fg_color=GREEN,
+            hover_color=GREEN_HOVER,
+            border_color=BORDER,
+            text_color=MINT,
+            font=("Arial", 11, "bold"),
+        ).pack(side="left", padx=(0, 16))
+
+        ctk.CTkCheckBox(
+            overlay_row,
+            text="Target / Benchmark Line",
+            variable=self.analytics_show_target_var,
+            command=self.refresh_analytics_view,
+            checkbox_width=18,
+            checkbox_height=18,
+            fg_color=GREEN,
+            hover_color=GREEN_HOVER,
+            border_color=BORDER,
+            text_color=ORANGE,
+            font=("Arial", 11, "bold"),
+        ).pack(side="left", padx=(0, 16))
+
+        ctk.CTkCheckBox(
+            overlay_row,
+            text="Exclude 0% / Empty Sets",
+            variable=self.analytics_hide_zero_var,
+            command=self.refresh_analytics_view,
+            checkbox_width=18,
+            checkbox_height=18,
+            fg_color=GREEN,
+            hover_color=GREEN_HOVER,
+            border_color=BORDER,
+            text_color=GRAY,
+            font=("Arial", 11),
+        ).pack(side="left")
+
+        ctk.CTkButton(
+            overlay_row,
+            text="EXPORT CSV",
+            command=self.export_filtered_analytics_csv,
+            width=115,
+            height=28,
+            corner_radius=8,
+            fg_color=CARD_LIGHT,
+            hover_color=GREEN,
+            border_width=1,
+            border_color=BORDER,
+            text_color=MINT,
+            font=("Arial", 11, "bold"),
+        ).pack(side="right", padx=(10, 0))
+
+        self.analytics_filter_status = ctk.CTkLabel(
+            overlay_row,
+            text="",
+            font=("Arial", 11),
+            text_color=GRAY,
+        )
+        self.analytics_filter_status.pack(side="right")
+
+        # ---- 4 KPI Cards Row ----
+        kpi_row = ctk.CTkFrame(main, fg_color="transparent")
+        kpi_row.pack(fill="x", pady=(0, 14))
+        for col_i in range(4):
+            kpi_row.grid_columnconfigure(col_i, weight=1, uniform="kpi")
+
+        self.kpi_cards = []
+        kpi_specs = [
+            ("SESSIONS ANALYZED", "0", "All Exercises"),
+            ("AVG FORM SCORE", "0.0%", "Trend: 0.0%"),
+            ("CUMULATIVE VOLUME", "0 lb", "0 total reps"),
+            ("CUMULATIVE TENSION", "0.0s", "Avg 0.0s / rep"),
         ]
-
-        series = []
-        for idx, w in enumerate(records[-20:], start=1):
-            c = int(w.get("correct", 0))
-            i = int(w.get("intermediate", 0))
-            wr = int(w.get("wrong", 0))
-            tot = c + i + wr
-
-            score = (
-                round(((c + 0.5 * i) / tot) * 100, 1)
-                if tot > 0
-                else 0.0
+        for idx, (k_title, k_val, k_sub) in enumerate(kpi_specs):
+            card = self.card(kpi_row)
+            card.grid(
+                row=0,
+                column=idx,
+                sticky="nsew",
+                padx=(0 if idx == 0 else 6, 0 if idx == 3 else 6),
             )
+            ctk.CTkLabel(
+                card,
+                text=k_title,
+                font=("Arial", 11, "bold"),
+                text_color=GRAY,
+            ).pack(anchor="w", padx=16, pady=(12, 4))
 
-            parts = str(w.get("weight", "0 lb")).split()
+            val_lbl = ctk.CTkLabel(
+                card,
+                text=k_val,
+                font=("Arial", 24, "bold"),
+                text_color=WHITE,
+            )
+            val_lbl.pack(anchor="w", padx=16)
+
+            sub_lbl = ctk.CTkLabel(
+                card,
+                text=k_sub,
+                font=("Arial", 12),
+                text_color=GRAY,
+            )
+            sub_lbl.pack(anchor="w", padx=16, pady=(2, 12))
+
+            self.kpi_cards.append((val_lbl, sub_lbl))
+
+        # ---- Main Interactive Chart Card ----
+        chart_card = self.card(main)
+        chart_card.pack(fill="x", pady=(0, 14))
+
+        chart_hdr = ctk.CTkFrame(chart_card, fg_color="transparent")
+        chart_hdr.pack(fill="x", padx=20, pady=(14, 6))
+
+        self.chart_title_lbl = ctk.CTkLabel(
+            chart_hdr,
+            text="FORM SCORE TREND (%) • ALL EXERCISES",
+            font=("Arial", 14, "bold"),
+            text_color=WHITE,
+        )
+        self.chart_title_lbl.pack(side="left")
+
+        self.chart_legend_lbl = ctk.CTkLabel(
+            chart_hdr,
+            text="● Session   ┄ 3-Set Avg   ┄ Target (85%)",
+            font=("Arial", 11, "bold"),
+            text_color=MINT,
+        )
+        self.chart_legend_lbl.pack(side="right")
+
+        self.analytics_canvas = ctk.CTkCanvas(
+            chart_card,
+            height=330,
+            bg=CARD,
+            highlightthickness=0,
+        )
+        self.analytics_canvas.pack(fill="x", padx=16, pady=(4, 14))
+        self.analytics_canvas.bind("<Configure>", lambda _e: self._draw_analytics_chart())
+        self.analytics_canvas.bind("<Motion>", self._on_analytics_canvas_hover)
+        self.analytics_canvas.bind("<Leave>", self._on_analytics_canvas_leave)
+
+        # ---- Exercise Mastery & Personal Records Strip ----
+        pr_header = ctk.CTkFrame(main, fg_color="transparent")
+        pr_header.pack(fill="x", pady=(2, 8))
+
+        ctk.CTkLabel(
+            pr_header,
+            text="EXERCISE MASTERY & PERSONAL RECORDS",
+            font=("Arial", 13, "bold"),
+            text_color=WHITE,
+        ).pack(side="left")
+
+        ctk.CTkLabel(
+            pr_header,
+            text="Click any exercise card to filter the chart above",
+            font=("Arial", 11),
+            text_color=GRAY,
+        ).pack(side="right")
+
+        self.pr_cards_container = ctk.CTkFrame(main, fg_color="transparent")
+        self.pr_cards_container.pack(fill="x", pady=(0, 10))
+
+        self.refresh_analytics_view()
+
+    def _get_filtered_analytics_sessions(self):
+        sessions = list(getattr(self, "_all_user_analytics", []))
+        ex_filter = self.analytics_exercise_var.get()
+        if ex_filter != "All Exercises":
+            sessions = [s for s in sessions if s["exercise"] == ex_filter]
+
+        if self.analytics_hide_zero_var.get():
+            sessions = [s for s in sessions if s["total"] > 0 and s["score"] > 0]
+
+        day_filter = self.analytics_day_var.get()
+        from_txt = self.analytics_from_entry.get().strip()
+        to_txt = self.analytics_to_entry.get().strip()
+
+        if day_filter != "All Dates":
+            sessions = [s for s in sessions if s["date_str"] == day_filter]
+        elif from_txt or to_txt:
+            start_dt = None
+            end_dt = None
             try:
-                raw_wt = float(parts[0])
-            except (ValueError, IndexError):
-                raw_wt = 0.0
-            unit = parts[1].lower() if len(parts) > 1 else "lb"
-            wt_lb = raw_wt * 2.20462 if unit == "kg" else raw_wt
-            vol_lb = round(wt_lb * tot, 1)
+                if from_txt:
+                    start_dt = datetime.strptime(from_txt, "%Y-%m-%d")
+            except ValueError:
+                pass
+            try:
+                if to_txt:
+                    end_dt = datetime.strptime(to_txt, "%Y-%m-%d") + timedelta(days=1)
+            except ValueError:
+                pass
 
-            rep_fb = w.get("rep_feedback", [])
-            tut_s = float(w.get("tut_seconds", 0.0))
-            con_s = float(w.get("concentric_sec", 0.0))
-            iso_s = float(w.get("isometric_sec", 0.0))
-            ecc_s = float(w.get("eccentric_sec", 0.0))
-            if tut_s <= 0 and rep_fb:
-                tut_s = sum(float(r.get("tut_seconds", 0.0)) for r in rep_fb)
-                con_s = sum(float(r.get("concentric_sec", 0.0)) for r in rep_fb)
-                iso_s = sum(float(r.get("isometric_sec", 0.0)) for r in rep_fb)
-                ecc_s = sum(float(r.get("eccentric_sec", 0.0)) for r in rep_fb)
+            filtered = []
+            for s in sessions:
+                if s["dt"] is None:
+                    continue
+                if start_dt and s["dt"] < start_dt:
+                    continue
+                if end_dt and s["dt"] >= end_dt:
+                    continue
+                filtered.append(s)
+            sessions = filtered
+        else:
+            tf = self.analytics_timeframe_var.get()
+            now = datetime.now()
+            cutoff = None
+            if tf == "7D":
+                cutoff = now - timedelta(days=7)
+            elif tf == "30D":
+                cutoff = now - timedelta(days=30)
+            elif tf == "90D":
+                cutoff = now - timedelta(days=90)
+            elif tf == "YTD":
+                cutoff = datetime(now.year, 1, 1)
 
-            series.append({
-                "index": idx,
-                "date": str(w.get("date", "")),
-                "exercise": str(w.get("exercise", "")),
-                "weight": str(w.get("weight", "0 lb")),
-                "correct": c,
-                "intermediate": i,
-                "wrong": wr,
-                "total_reps": tot,
-                "score": score,
-                "volume_lb": vol_lb,
-                "tut_seconds": round(tut_s, 1),
-                "concentric_sec": round(con_s, 1),
-                "isometric_sec": round(iso_s, 1),
-                "eccentric_sec": round(ecc_s, 1),
-                "avg_tut_rep": round(tut_s / tot, 1) if (tut_s > 0 and tot > 0) else 0.0,
-            })
+            if cutoff is not None:
+                sessions = [
+                    s for s in sessions
+                    if s["dt"] is not None and s["dt"] >= cutoff
+                ]
 
-        for child in self.trends_summary_row.winfo_children():
-            child.destroy()
+        return sessions
 
-        if series:
-            avg_score = round(
-                sum(s["score"] for s in series) / len(series),
-                1
+    def refresh_analytics_view(self):
+        sessions = self._get_filtered_analytics_sessions()
+        self._filtered_analytics = sessions
+
+        ex_name = self.analytics_exercise_var.get()
+        metric = self.analytics_metric_var.get()
+        count = len(sessions)
+
+        self.analytics_filter_status.configure(
+            text=f"Showing {count} session{'s' if count != 1 else ''}"
+        )
+
+        # Compute KPIs + Half-split Trend Delta
+        if count > 0:
+            avg_score = sum(s["score"] for s in sessions) / count
+            best_score = max(s["score"] for s in sessions)
+            total_vol = sum(s["volume"] for s in sessions)
+            total_reps = sum(s["total"] for s in sessions)
+            max_wt = max(s["weight_lb"] for s in sessions)
+            total_tut = sum(s["tut"] for s in sessions)
+            avg_rep_tut = (total_tut / total_reps) if total_reps > 0 else 0.0
+            avg_conc = sum(s["conc"] for s in sessions) / count
+            avg_ecc = sum(s["ecc"] for s in sessions) / count
+
+            if count >= 4:
+                mid = count // 2
+                first_avg = sum(s["score"] for s in sessions[:mid]) / mid
+                second_avg = sum(s["score"] for s in sessions[mid:]) / (count - mid)
+                delta = second_avg - first_avg
+            elif count >= 2:
+                delta = sessions[-1]["score"] - sessions[0]["score"]
+            else:
+                delta = 0.0
+
+            score_color = SUCCESS if avg_score >= 80 else (ORANGE if avg_score >= 60 else RED)
+            delta_prefix = "+" if delta >= 0 else ""
+
+            self.kpi_cards[0][0].configure(text=str(count), text_color=WHITE)
+            self.kpi_cards[0][1].configure(text=f"{ex_name} • Best {best_score:.0f}%")
+
+            self.kpi_cards[1][0].configure(text=f"{avg_score:.1f}%", text_color=score_color)
+            self.kpi_cards[1][1].configure(
+                text=f"Trend: {delta_prefix}{delta:.1f}% (recent vs earlier)",
+                text_color=SUCCESS if delta >= 0 else RED,
             )
-            total_vol = round(sum(s["volume_lb"] for s in series))
-            total_logged_reps = sum(s["total_reps"] for s in series)
-            total_tut_all = round(sum(s["tut_seconds"] for s in series), 1)
-            tut_sessions = [s for s in series if s["tut_seconds"] > 0]
-            avg_rep_tut = (
-                round(
-                    sum(s["tut_seconds"] for s in tut_sessions)
-                    / max(1, sum(s["total_reps"] for s in tut_sessions)),
-                    1
-                )
-                if tut_sessions
-                else 0.0
+
+            self.kpi_cards[2][0].configure(text=f"{total_vol:,.0f} lb", text_color=SUCCESS)
+            self.kpi_cards[2][1].configure(
+                text=f"{total_reps} reps • Peak {max_wt:g} lb"
             )
-            delta_score = (
-                round(series[-1]["score"] - series[0]["score"], 1)
-                if len(series) >= 2
-                else 0.0
-            )
-            delta_prefix = "+" if delta_score > 0 else ""
-            delta_color = (
-                SUCCESS if delta_score > 0
-                else (RED if delta_score < 0 else GRAY)
+
+            self.kpi_cards[3][0].configure(text=f"{total_tut:.1f}s", text_color=ORANGE)
+            self.kpi_cards[3][1].configure(
+                text=f"Avg {avg_rep_tut:.1f}s/rep ({avg_conc:.1f}s up / {avg_ecc:.1f}s down)"
             )
         else:
-            avg_score = 0
-            total_vol = 0
-            total_logged_reps = 0
-            total_tut_all = 0.0
-            avg_rep_tut = 0.0
-            delta_score = 0.0
-            delta_prefix = ""
-            delta_color = GRAY
+            self.kpi_cards[0][0].configure(text="0", text_color=WHITE)
+            self.kpi_cards[0][1].configure(text="No matching sessions")
+            self.kpi_cards[1][0].configure(text="—", text_color=GRAY)
+            self.kpi_cards[1][1].configure(text="Adjust date or exercise filter")
+            self.kpi_cards[2][0].configure(text="0 lb", text_color=WHITE)
+            self.kpi_cards[2][1].configure(text="0 total reps")
+            self.kpi_cards[3][0].configure(text="0.0s", text_color=WHITE)
+            self.kpi_cards[3][1].configure(text="Avg 0.0s / rep")
 
-        summary_items = [
-            (
-                "SESSIONS ANALYZED",
-                str(len(series)),
-                exercise_filter,
-                WHITE
-            ),
-            (
-                "AVG FORM SCORE",
-                f"{avg_score}%" if series else "--",
-                f"Trend: {delta_prefix}{delta_score}%" if len(series) >= 2 else "Need 2+ sessions for trend",
-                delta_color if len(series) >= 2 else MINT
-            ),
-            (
-                "CUMULATIVE VOLUME",
-                f"{total_vol:,} lb" if series else "--",
-                f"{total_logged_reps} total reps",
-                SUCCESS
-            ),
-            (
-                "CUMULATIVE TENSION",
-                f"{total_tut_all}s" if total_tut_all > 0 else "--",
-                f"Avg {avg_rep_tut}s / rep" if total_tut_all > 0 else "Track a session for TUT",
-                ORANGE if total_tut_all > 0 else GRAY
-            ),
-        ]
+        # Update Chart Header & Legend
+        self.chart_title_lbl.configure(
+            text=f"{metric.upper()} • {ex_name.upper()}"
+        )
+        if metric == "Tempo Split (s)":
+            self.chart_legend_lbl.configure(
+                text="■ Concentric (Lift)   ■ Eccentric (Lower)",
+                text_color=MINT,
+            )
+        elif metric == "Rep Breakdown":
+            self.chart_legend_lbl.configure(
+                text="■ Correct   ■ Intermediate   ■ Wrong",
+                text_color=SUCCESS,
+            )
+        else:
+            self.chart_legend_lbl.configure(
+                text="● Session   ┄ 3-Set Moving Avg   ┄ Benchmark",
+                text_color=MINT,
+            )
 
-        for idx, (s_title, s_val, s_sub, s_color) in enumerate(summary_items):
-            s_card = self.card(self.trends_summary_row)
-            s_card.pack(
-                side="left",
-                fill="x",
-                expand=True,
-                padx=(0 if idx == 0 else 6, 0 if idx == 3 else 6)
+        self._render_exercise_pr_strip()
+        self._draw_analytics_chart()
+
+    def _render_exercise_pr_strip(self):
+        for w in self.pr_cards_container.winfo_children():
+            w.destroy()
+
+        all_sessions = getattr(self, "_all_user_analytics", [])
+        by_ex = {}
+        for s in all_sessions:
+            by_ex.setdefault(s["exercise"], []).append(s)
+
+        if not by_ex:
+            ctk.CTkLabel(
+                self.pr_cards_container,
+                text="Complete a tracked set to populate exercise personal records.",
+                font=("Arial", 12),
+                text_color=GRAY,
+            ).pack(anchor="w", pady=6)
+            return
+
+        items = sorted(by_ex.items(), key=lambda kv: len(kv[1]), reverse=True)
+        for idx, (ex_name, ex_list) in enumerate(items[:6]):
+            col = idx % 3
+            row = idx // 3
+            self.pr_cards_container.grid_columnconfigure(col, weight=1, uniform="prcol")
+
+            best_form = max(x["score"] for x in ex_list)
+            pr_weight = max(x["weight_lb"] for x in ex_list)
+            tot_reps = sum(x["total"] for x in ex_list)
+            selected = self.analytics_exercise_var.get() == ex_name
+
+            card = ctk.CTkFrame(
+                self.pr_cards_container,
+                fg_color="#172821" if selected else CARD,
+                corner_radius=12,
+                border_width=1,
+                border_color=SUCCESS if selected else BORDER,
+            )
+            card.grid(row=row, column=col, sticky="nsew", padx=5, pady=5)
+
+            top = ctk.CTkFrame(card, fg_color="transparent")
+            top.pack(fill="x", padx=14, pady=(10, 4))
+
+            ctk.CTkLabel(
+                top,
+                text=ex_name,
+                font=("Arial", 13, "bold"),
+                text_color=WHITE,
+            ).pack(side="left")
+
+            ctk.CTkLabel(
+                top,
+                text=f"{len(ex_list)} session{'s' if len(ex_list) != 1 else ''}",
+                font=("Arial", 11, "bold"),
+                text_color=MINT,
+            ).pack(side="right")
+
+            stats_txt = (
+                f"Best Form: {best_form:.0f}%   •   "
+                f"PR Weight: {pr_weight:g} lb   •   "
+                f"Total Reps: {tot_reps}"
             )
             ctk.CTkLabel(
-                s_card,
-                text=s_title,
-                font=("Arial", 10, "bold"),
-                text_color=GRAY
-            ).pack(anchor="w", padx=16, pady=(10, 2))
-            ctk.CTkLabel(
-                s_card,
-                text=s_val,
-                font=("Arial", 21, "bold"),
-                text_color=s_color
-            ).pack(anchor="w", padx=16)
-            ctk.CTkLabel(
-                s_card,
-                text=s_sub,
+                card,
+                text=stats_txt,
                 font=("Arial", 11),
-                text_color=GRAY
-            ).pack(anchor="w", padx=16, pady=(1, 10))
+                text_color=GRAY,
+            ).pack(anchor="w", padx=14, pady=(0, 10))
 
-        canvas = self.trends_canvas
+            def select_ex(_e=None, name=ex_name):
+                self.analytics_exercise_var.set(
+                    "All Exercises" if self.analytics_exercise_var.get() == name else name
+                )
+                self.refresh_analytics_view()
+
+            card.bind("<Button-1>", select_ex)
+            for child in card.winfo_children():
+                child.bind("<Button-1>", select_ex)
+
+    def _draw_analytics_chart(self):
+        canvas = self.analytics_canvas
         canvas.delete("all")
-        self.update_idletasks()
+        self._chart_hit_points = []
 
-        w_px = max(400, canvas.winfo_width())
-        h_px = max(260, canvas.winfo_height())
+        w = max(canvas.winfo_width(), 760)
+        h = max(canvas.winfo_height(), 330)
 
-        if not series:
-            self.trends_chart_title.configure(
-                text=f"{metric_mode.upper()}  •  NO DATA"
-            )
+        sessions = getattr(self, "_filtered_analytics", [])
+        if not sessions:
             canvas.create_text(
-                w_px // 2,
-                h_px // 2,
-                text=(
-                    f"No workouts logged for {exercise_filter} yet.\n"
-                    "Complete a workout to visualize your progress trends!"
-                ),
+                w // 2,
+                h // 2,
+                text="No workout sessions match the current date/exercise filters.",
                 fill=GRAY,
-                font=("Arial", 14, "bold"),
-                justify="center"
+                font=("Arial", 13, "bold"),
             )
             return
 
-        pad_left = 68
-        pad_right = 34
-        pad_top = 28
-        pad_bottom = 48
-        plot_w = max(100, w_px - pad_left - pad_right)
-        plot_h = max(100, h_px - pad_top - pad_bottom)
+        metric = self.analytics_metric_var.get()
+        pad_l, pad_r, pad_t, pad_b = 58, 28, 24, 42
+        plot_w = max(120, w - pad_l - pad_r)
+        plot_h = max(120, h - pad_t - pad_b)
 
-        if metric_mode == "Form Score (%)":
-            self.trends_chart_title.configure(
-                text=f"FORM SCORE TREND (%)  •  {exercise_filter.upper()}"
-            )
+        # Determine Y values & scale
+        if metric == "Form Score (%)":
+            vals = [s["score"] for s in sessions]
             y_max = 100.0
             y_ticks = [0, 25, 50, 75, 100]
-            y_suffix = "%"
-        elif metric_mode == "Session Volume (lb)":
-            self.trends_chart_title.configure(
-                text=f"SESSION VOLUME (LB)  •  {exercise_filter.upper()}"
-            )
-            raw_max = max((s["volume_lb"] for s in series), default=10.0)
-            y_max = max(10.0, math.ceil(raw_max * 1.15 / 10.0) * 10.0)
-            step = y_max / 4.0
-            y_ticks = [round(step * k) for k in range(5)]
-            y_suffix = ""
-        elif metric_mode == "Time Under Tension (s)":
-            self.trends_chart_title.configure(
-                text=f"TIME UNDER TENSION (SECONDS)  •  {exercise_filter.upper()}"
-            )
-            raw_max = max((s["tut_seconds"] for s in series), default=10.0)
-            y_max = max(10.0, math.ceil(raw_max * 1.15 / 5.0) * 5.0)
-            step = y_max / 4.0
-            y_ticks = [round(step * k) for k in range(5)]
-            y_suffix = "s"
-        elif metric_mode == "Tempo Phase Split (s)":
-            self.trends_chart_title.configure(
-                text=f"TEMPO PHASE BREAKDOWN (SECONDS)  •  {exercise_filter.upper()}"
-            )
-            raw_max = max(
-                (s["concentric_sec"] + s["isometric_sec"] + s["eccentric_sec"] for s in series),
-                default=10.0
-            )
-            y_max = max(10.0, math.ceil(raw_max * 1.15 / 5.0) * 5.0)
-            step = y_max / 4.0
-            y_ticks = [round(step * k) for k in range(5)]
-            y_suffix = "s"
-        else:
-            self.trends_chart_title.configure(
-                text=f"REP QUALITY BREAKDOWN  •  {exercise_filter.upper()}"
-            )
-            raw_max = max((s["total_reps"] for s in series), default=5)
-            y_max = max(5.0, float(math.ceil(raw_max * 1.15)))
-            step = y_max / 4.0
-            y_ticks = [round(step * k) for k in range(5)]
-            y_suffix = ""
+            unit_suffix = "%"
+            target_val = 85.0
+        elif metric == "Volume (lb)":
+            vals = [s["volume"] for s in sessions]
+            raw_max = max(vals) if vals else 100.0
+            y_max = max(50.0, math.ceil(raw_max / 50.0) * 50.0)
+            y_ticks = [round(y_max * k / 4) for k in range(5)]
+            unit_suffix = ""
+            target_val = sum(vals) / len(vals)
+        elif metric == "Tension (s)":
+            vals = [s["tut"] for s in sessions]
+            raw_max = max(vals) if vals else 40.0
+            y_max = max(20.0, math.ceil(raw_max / 10.0) * 10.0)
+            y_ticks = [round(y_max * k / 4) for k in range(5)]
+            unit_suffix = "s"
+            target_val = sum(vals) / len(vals)
+        elif metric == "Tempo Split (s)":
+            vals = [s["conc"] + s["ecc"] for s in sessions]
+            raw_max = max(vals) if vals else 6.0
+            y_max = max(4.0, math.ceil(raw_max))
+            y_ticks = [round(y_max * k / 4, 1) for k in range(5)]
+            unit_suffix = "s"
+            target_val = None
+        else:  # Rep Breakdown
+            vals = [float(s["total"]) for s in sessions]
+            raw_max = max(vals) if vals else 15.0
+            y_max = max(10.0, math.ceil(raw_max / 5.0) * 5.0)
+            y_ticks = [round(y_max * k / 4) for k in range(5)]
+            unit_suffix = ""
+            target_val = None
 
-        for tick_val in y_ticks:
-            ratio = tick_val / y_max if y_max > 0 else 0
-            y_pos = pad_top + plot_h - (ratio * plot_h)
+        def y_to_px(v):
+            clamped = max(0.0, min(y_max, float(v)))
+            return pad_t + plot_h - (clamped / y_max) * plot_h
 
+        # Horizontal gridlines & Y-axis labels
+        for tick in y_ticks:
+            yp = y_to_px(tick)
             canvas.create_line(
-                pad_left,
-                y_pos,
-                pad_left + plot_w,
-                y_pos,
-                fill=BORDER,
-                dash=(3, 3)
+                pad_l, yp, w - pad_r, yp,
+                fill="#202B26",
+                dash=(3, 4) if tick > 0 else (),
+                width=1,
+            )
+            lbl_txt = f"{int(tick) if float(tick).is_integer() else tick}{unit_suffix}"
+            canvas.create_text(
+                pad_l - 10, yp,
+                text=lbl_txt,
+                fill=GRAY,
+                anchor="e",
+                font=("Arial", 10),
+            )
+
+        # Left Y axis spine
+        canvas.create_line(pad_l, pad_t, pad_l, pad_t + plot_h, fill=BORDER, width=1)
+
+        n = len(sessions)
+        unique_day_count = len({s["short_date"] for s in sessions})
+        use_time_labels = unique_day_count < n
+
+        def x_to_px(idx):
+            if n == 1:
+                return pad_l + plot_w / 2.0
+            return pad_l + (idx / (n - 1)) * plot_w
+
+        # Benchmark / Target horizontal line
+        if self.analytics_show_target_var.get() and target_val is not None:
+            ty = y_to_px(target_val)
+            canvas.create_line(
+                pad_l, ty, w - pad_r, ty,
+                fill=ORANGE,
+                dash=(5, 4),
+                width=1.5,
+            )
+            b_label = (
+                f"Target {target_val:.0f}%"
+                if metric == "Form Score (%)"
+                else f"Avg {target_val:.1f}{unit_suffix}"
             )
             canvas.create_text(
-                pad_left - 10,
-                y_pos,
-                text=f"{int(tick_val)}{y_suffix}",
-                fill=GRAY,
-                font=("Arial", 10, "bold"),
-                anchor="e"
+                w - pad_r - 4, ty - 9,
+                text=b_label,
+                fill=ORANGE,
+                anchor="e",
+                font=("Arial", 9, "bold"),
             )
 
-        canvas.create_line(
-            pad_left,
-            pad_top,
-            pad_left,
-            pad_top + plot_h,
-            fill="#3B4D45",
-            width=2
-        )
-        canvas.create_line(
-            pad_left,
-            pad_top + plot_h,
-            pad_left + plot_w,
-            pad_top + plot_h,
-            fill="#3B4D45",
-            width=2
-        )
+        # ---- Bar Modes: Tempo Split or Rep Breakdown ----
+        if metric in ("Tempo Split (s)", "Rep Breakdown"):
+            slot_w = plot_w / max(n, 1)
+            bar_w = max(8.0, min(34.0, slot_w * 0.56))
 
-        n = len(series)
+            for i, s in enumerate(sessions):
+                cx = pad_l + (i + 0.5) * slot_w
+                x0 = cx - bar_w / 2.0
+                x1 = cx + bar_w / 2.0
+                base_y = pad_t + plot_h
 
-        def get_x(i_idx):
-            if n == 1:
-                return pad_left + plot_w / 2.0
-            return pad_left + (i_idx / (n - 1)) * plot_w
-
-        def bind_hover(tag_name, info_text):
-            canvas.tag_bind(
-                tag_name,
-                "<Enter>",
-                lambda _e, msg=info_text: self.trends_hover_label.configure(
-                    text=msg,
-                    text_color=SUCCESS
-                )
-            )
-            canvas.tag_bind(
-                tag_name,
-                "<Leave>",
-                lambda _e: self.trends_hover_label.configure(
-                    text="Hover over any point or bar to inspect session details.",
-                    text_color=MINT
-                )
-            )
-
-        if metric_mode in ("Rep Breakdown", "Tempo Phase Split (s)"):
-            slot_w = plot_w / max(1, n)
-            bar_w = max(14, min(46, slot_w * 0.56))
-
-            if metric_mode == "Rep Breakdown":
-                legend_items = [
-                    ("Correct", SUCCESS),
-                    ("Intermediate", ORANGE),
-                    ("Wrong", RED)
-                ]
-                lx = pad_left + plot_w - 255
-            else:
-                legend_items = [
-                    ("Concentric", MINT),
-                    ("Iso Hold", SUCCESS),
-                    ("Eccentric", ORANGE)
-                ]
-                lx = pad_left + plot_w - 265
-
-            for lbl, col in legend_items:
-                canvas.create_rectangle(
-                    lx,
-                    pad_top - 18,
-                    lx + 12,
-                    pad_top - 6,
-                    fill=col,
-                    outline=""
-                )
-                canvas.create_text(
-                    lx + 18,
-                    pad_top - 12,
-                    text=lbl,
-                    fill=WHITE,
-                    font=("Arial", 10, "bold"),
-                    anchor="w"
-                )
-                lx += 90
-
-            for idx, s in enumerate(series):
-                cx = pad_left + (idx + 0.5) * slot_w
-                x1 = cx - bar_w / 2.0
-                x2 = cx + bar_w / 2.0
-                y_cursor = pad_top + plot_h
-                tag = f"bar_{idx}"
-
-                if metric_mode == "Rep Breakdown":
-                    segments = [
-                        (s["correct"], SUCCESS),
-                        (s["intermediate"], ORANGE),
-                        (s["wrong"], RED)
-                    ]
-                    hover_txt = (
-                        f"{s['date']} • {s['exercise']} ({s['weight']}): "
-                        f"{s['correct']} Correct, {s['intermediate']} Mid, {s['wrong']} Wrong "
-                        f"({s['score']}%)"
-                    )
-                else:
-                    segments = [
-                        (s["concentric_sec"], MINT),
-                        (s["isometric_sec"], SUCCESS),
-                        (s["eccentric_sec"], ORANGE)
-                    ]
-                    hover_txt = (
-                        f"{s['date']} • {s['exercise']} ({s['weight']}): "
-                        f"{s['concentric_sec']}s Lift, {s['isometric_sec']}s Hold, "
-                        f"{s['eccentric_sec']}s Lower (Total TUT: {s['tut_seconds']}s)"
-                    )
-
-                for seg_val, seg_color in segments:
-                    if seg_val <= 0:
-                        continue
-                    seg_h = (seg_val / y_max) * plot_h
+                if metric == "Tempo Split (s)":
+                    y_conc = y_to_px(s["conc"])
+                    y_tot = y_to_px(s["conc"] + s["ecc"])
                     canvas.create_rectangle(
-                        x1,
-                        y_cursor - seg_h,
-                        x2,
-                        y_cursor,
-                        fill=seg_color,
-                        outline=BG,
-                        width=1,
-                        tags=(tag,)
+                        x0, y_conc, x1, base_y,
+                        fill="#3B9E75", outline="",
                     )
-                    y_cursor -= seg_h
+                    canvas.create_rectangle(
+                        x0, y_tot, x1, y_conc,
+                        fill="#84D2F6", outline="",
+                    )
+                    top_y = y_tot
+                else:
+                    y_good = y_to_px(s["correct"])
+                    y_mid = y_to_px(s["correct"] + s["intermediate"])
+                    y_tot = y_to_px(s["total"])
+                    if s["correct"] > 0:
+                        canvas.create_rectangle(
+                            x0, y_good, x1, base_y,
+                            fill=SUCCESS, outline="",
+                        )
+                    if s["intermediate"] > 0:
+                        canvas.create_rectangle(
+                            x0, y_mid, x1, y_good,
+                            fill=ORANGE, outline="",
+                        )
+                    if s["wrong"] > 0:
+                        canvas.create_rectangle(
+                            x0, y_tot, x1, y_mid,
+                            fill=RED, outline="",
+                        )
+                    top_y = y_tot
 
-                canvas.create_rectangle(
-                    x1,
-                    pad_top,
-                    x2,
-                    pad_top + plot_h,
-                    fill="",
-                    outline="",
-                    tags=(tag,)
-                )
+                self._chart_hit_points.append((cx, top_y, s))
 
-                short_date = s["date"][:5] if len(s["date"]) >= 5 else f"#{s['index']}"
-                canvas.create_text(
-                    cx,
-                    pad_top + plot_h + 18,
-                    text=short_date,
-                    fill=GRAY,
-                    font=("Arial", 10)
-                )
-
-                bind_hover(tag, hover_txt)
-
+        # ---- Line + Area Modes: Form Score, Volume, Tension ----
         else:
-            coords = []
-            for idx, s in enumerate(series):
-                if metric_mode == "Form Score (%)":
-                    val = s["score"]
-                elif metric_mode == "Session Volume (lb)":
-                    val = s["volume_lb"]
-                else:
-                    val = s["tut_seconds"]
-                x_pos = get_x(idx)
-                y_pos = pad_top + plot_h - ((val / y_max) * plot_h)
-                coords.append((x_pos, y_pos, s, val))
+            coords = [(x_to_px(i), y_to_px(vals[i])) for i in range(n)]
 
-            line_col = ORANGE if metric_mode == "Time Under Tension (s)" else SUCCESS
-            fill_col = "#2A2316" if metric_mode == "Time Under Tension (s)" else "#162922"
+            if n >= 2:
+                poly = [(coords[0][0], pad_t + plot_h)] + coords + [(coords[-1][0], pad_t + plot_h)]
+                flat_poly = [c for pt in poly for c in pt]
+                canvas.create_polygon(flat_poly, fill="#162B22", outline="")
 
-            if len(coords) >= 2:
-                poly_pts = [pad_left, pad_top + plot_h]
-                for x_p, y_p, _, _ in coords:
-                    poly_pts.extend([x_p, y_p])
-                poly_pts.extend([coords[-1][0], pad_top + plot_h])
-                canvas.create_polygon(
-                    poly_pts,
-                    fill=fill_col,
-                    outline=""
-                )
-
-                line_pts = []
-                for x_p, y_p, _, _ in coords:
-                    line_pts.extend([x_p, y_p])
+                flat_line = [c for pt in coords for c in pt]
                 canvas.create_line(
-                    line_pts,
-                    fill=line_col,
-                    width=3,
-                    smooth=False
-                )
-
-            label_step = max(1, n // 8)
-            for idx, (x_p, y_p, s, val) in enumerate(coords):
-                tag = f"pt_{idx}"
-
-                canvas.create_oval(
-                    x_p - 6,
-                    y_p - 6,
-                    x_p + 6,
-                    y_p + 6,
+                    flat_line,
                     fill=MINT,
-                    outline=BG,
-                    width=2,
-                    tags=(tag,)
-                )
-                canvas.create_oval(
-                    x_p - 14,
-                    y_p - 14,
-                    x_p + 14,
-                    y_p + 14,
-                    fill="",
-                    outline="",
-                    tags=(tag,)
+                    width=2.6,
+                    smooth=False,
+                    capstyle="round",
+                    joinstyle="round",
                 )
 
-                if idx % label_step == 0 or idx == n - 1:
-                    short_date = (
-                        s["date"][:5]
-                        if len(s["date"]) >= 5
-                        else f"#{s['index']}"
-                    )
-                    canvas.create_text(
-                        x_p,
-                        pad_top + plot_h + 18,
-                        text=short_date,
-                        fill=GRAY,
-                        font=("Arial", 10)
-                    )
+            # 3-Session Moving Average dashed overlay
+            if self.analytics_show_ma_var.get() and n >= 3:
+                ma_coords = []
+                for i in range(n):
+                    win = vals[max(0, i - 2): i + 1]
+                    ma_coords.append((coords[i][0], y_to_px(sum(win) / len(win))))
+                flat_ma = [c for pt in ma_coords for c in pt]
+                canvas.create_line(
+                    flat_ma,
+                    fill="#64DFDF",
+                    width=2.0,
+                    dash=(6, 4),
+                    smooth=True,
+                )
 
-                if metric_mode == "Form Score (%)":
-                    metric_str = f"{val}% Form Score"
-                elif metric_mode == "Session Volume (lb)":
-                    metric_str = f"{val} lb Volume"
+            # Data points color-coded by quality
+            for i, (px, py) in enumerate(coords):
+                s = sessions[i]
+                if metric == "Form Score (%)":
+                    dot_fill = SUCCESS if s["score"] >= 80 else (ORANGE if s["score"] >= 60 else RED)
                 else:
-                    metric_str = f"{val}s TUT ({s['avg_tut_rep']}s/rep)"
+                    dot_fill = MINT
 
-                hover_txt = (
-                    f"{s['date']} • {s['exercise']} ({s['weight']}): "
-                    f"{metric_str} ({s['total_reps']} reps)"
+                canvas.create_oval(
+                    px - 4.5, py - 4.5, px + 4.5, py + 4.5,
+                    fill=dot_fill,
+                    outline=BG,
+                    width=1.5,
                 )
-                bind_hover(tag, hover_txt)
+                self._chart_hit_points.append((px, py, s))
+
+        # Smart X-axis tick labels (prevent overlap)
+        max_labels = max(2, int(plot_w // 78))
+        step = max(1, math.ceil(n / max_labels))
+        for i in range(0, n, step):
+            px = (
+                pad_l + (i + 0.5) * (plot_w / max(n, 1))
+                if metric in ("Tempo Split (s)", "Rep Breakdown")
+                else x_to_px(i)
+            )
+            lbl = sessions[i]["short_dt"] if use_time_labels else sessions[i]["short_date"]
+            canvas.create_text(
+                px,
+                pad_t + plot_h + 16,
+                text=lbl,
+                fill=GRAY,
+                font=("Arial", 9),
+            )
+
+    def _on_analytics_canvas_hover(self, event):
+        canvas = self.analytics_canvas
+        canvas.delete("hover_overlay")
+        pts = getattr(self, "_chart_hit_points", [])
+        if not pts:
+            return
+
+        nearest = min(pts, key=lambda item: abs(item[0] - event.x))
+        px, py, s = nearest
+        if abs(px - event.x) > 45:
+            return
+
+        h = max(canvas.winfo_height(), 330)
+        w = max(canvas.winfo_width(), 760)
+
+        # Vertical crosshair line
+        canvas.create_line(
+            px, 24, px, h - 42,
+            fill="#4B665A",
+            dash=(3, 3),
+            width=1.2,
+            tags="hover_overlay",
+        )
+
+        # Glowing node ring
+        canvas.create_oval(
+            px - 8, py - 8, px + 8, py + 8,
+            outline=WHITE,
+            width=2,
+            tags="hover_overlay",
+        )
+
+        # Floating tooltip box
+        box_w, box_h = 242, 108
+        tx = px + 14 if (px + 14 + box_w) < (w - 12) else (px - box_w - 14)
+        ty = max(26, min(h - box_h - 46, py - box_h / 2))
+
+        canvas.create_rectangle(
+            tx, ty, tx + box_w, ty + box_h,
+            fill="#101815",
+            outline=GREEN,
+            width=1.5,
+            tags="hover_overlay",
+        )
+
+        lines = [
+            (f"{s['exercise']}  •  {s['score']:.0f}% Form", WHITE, ("Arial", 11, "bold")),
+            (s["full_dt"], GRAY, ("Arial", 9)),
+            (
+                f"✓ {s['correct']}  ~ {s['intermediate']}  ✕ {s['wrong']}   |   {s['weight_lb']:g} lb",
+                MINT,
+                ("Arial", 10, "bold"),
+            ),
+            (f"Volume: {s['volume']:g} lb   |   TUT: {s['tut']:.1f}s", GRAY, ("Arial", 10)),
+            (f"Tempo: {s['conc']:.1f}s up / {s['ecc']:.1f}s down", ORANGE, ("Arial", 10)),
+        ]
+        for idx, (txt, col, fnt) in enumerate(lines):
+            canvas.create_text(
+                tx + 12,
+                ty + 15 + idx * 19,
+                text=txt,
+                fill=col,
+                anchor="w",
+                font=fnt,
+                tags="hover_overlay",
+            )
+
+    def _on_analytics_canvas_leave(self, _event):
+        self.analytics_canvas.delete("hover_overlay")
+
+    def export_filtered_analytics_csv(self):
+        sessions = getattr(self, "_filtered_analytics", [])
+        if not sessions:
+            return
+
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        path = filedialog.asksaveasfilename(
+            title="Export Filtered Progress & Trends CSV",
+            defaultextension=".csv",
+            initialfile=f"raidertrainer_trends_{stamp}.csv",
+            filetypes=[("CSV Files", "*.csv")],
+        )
+        if not path:
+            return
+
+        with open(path, "w", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            writer.writerow([
+                "DateTime",
+                "Exercise",
+                "FormScorePct",
+                "CorrectReps",
+                "IntermediateReps",
+                "WrongReps",
+                "TotalReps",
+                "WeightLb",
+                "VolumeLb",
+                "TimeUnderTensionSec",
+                "ConcentricAvgSec",
+                "EccentricAvgSec",
+            ])
+            for s in sessions:
+                writer.writerow([
+                    s["full_dt"],
+                    s["exercise"],
+                    s["score"],
+                    s["correct"],
+                    s["intermediate"],
+                    s["wrong"],
+                    s["total"],
+                    s["weight_lb"],
+                    s["volume"],
+                    s["tut"],
+                    s["conc"],
+                    s["ecc"],
+                ])
 
     # =====================================================
     # SAVED ROUTINES / PRESETS
