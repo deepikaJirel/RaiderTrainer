@@ -343,23 +343,32 @@ class RaiderTrainerApp(ctk.CTk):
     # =====================================================
 
     def extract_weight(self, text, default_unit="lb"):
+        # Validate OCR input
+        if not isinstance(text, str) or not text.strip():
+            return None
+
+        # Validate the default weight unit
+        if default_unit not in ("lb", "kg"):
+            return None
+
         cleaned = text.strip().replace(",", ".")
 
         match = re.fullmatch(
-            r"(\d+(?:\.\d+)?)\s*(LB|LBS|KG|KGS)?",
+            r"(-?\d+(?:\.\d+)?)\s*(LB|LBS|KG|KGS)?",
             cleaned,
             re.IGNORECASE
         )
 
         if not match:
             match = re.search(
-                r"\b(\d+(?:\.\d+)?)\s*(LB|LBS|KG|KGS)?\b",
+                r"(?<![\w.\-])(-?\d+(?:\.\d+)?)\s*(LB|LBS|KG|KGS)?\b",
                 cleaned,
                 re.IGNORECASE
             )
 
         if match:
             value = float(match.group(1))
+
             if value < 0.5 or value > 1500:
                 return None
 
@@ -370,6 +379,7 @@ class RaiderTrainerApp(ctk.CTk):
             )
 
             raw_unit = match.group(2)
+
             if raw_unit:
                 unit = "kg" if raw_unit.upper().startswith("KG") else "lb"
             else:
