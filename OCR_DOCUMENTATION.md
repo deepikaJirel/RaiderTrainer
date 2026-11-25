@@ -1,57 +1,156 @@
-RaiderTrainer – OCR Weight Scanner
+# RaiderTrainer – OCR Technical Documentation
 
-Overview
+## 1. Project Overview
 
-The OCR weight scanner allows users to detect dumbbell weights using a webcam instead of manually entering the weight.
+The OCR weight scanner is a feature of RaiderTrainer that
+allows users to recognize dumbbell weight labels using
+a webcam instead of manually entering weights.
 
-Technologies Used
+OCR stands for Optical Character Recognition.
 
-Python – Application logic.
+## 2. Technologies Used
 
-OpenCV – Camera access and image preprocessing.
+| Technology | Purpose |
+|------------|---------|
+| Python | Application development and logic |
+| EasyOCR | Text and number recognition |
+| OpenCV | Camera access and image processing |
+| CustomTkinter | Graphical user interface |
+| Regular Expressions | Weight extraction and validation |
+| unittest | Automated software testing |
+| Git and GitHub | Version control and collaboration |
 
-EasyOCR – Text recognition from images.
+## 3. System Workflow
 
-CustomTkinter – Graphical user interface.
+1. Detect available camera devices.
+2. Initialize the selected camera.
+3. Capture an image of the dumbbell label.
+4. Preprocess the captured image.
+5. Recognize text using EasyOCR.
+6. Extract the numerical weight and measurement unit.
+7. Validate the extracted information.
+8. Display the detected weight in the user interface.
 
-Regular expressions – Weight extraction and validation.
+## 4. Core Functions
 
-Unittest – Automated testing.
+| Function | Responsibility |
+|----------|----------------|
+| `detect_available_cameras()` | Identifies available cameras |
+| `_open_camera_capture()` | Opens the selected camera |
+| `scanWeight()` | Initializes the scanner interface |
+| `preprocess_for_ocr()` | Enhances image readability |
+| `read_weight_from_image()` | Performs OCR recognition |
+| `extract_weight()` | Extracts and validates weights |
+| `capture_and_scan_weight()` | Captures and scans an image |
+| `update_scanner_feed()` | Updates the camera preview |
+| `close_scanner()` | Closes the scanner |
 
-Scanner Workflow
+## 5. Image Preprocessing
 
-Detect available cameras.
+Image preprocessing helps improve OCR recognition.
 
-Open the selected camera.
+| Technique | Purpose |
+|-----------|---------|
+| Image Upscaling | Enlarges small text |
+| Grayscale Conversion | Removes unnecessary color information |
+| CLAHE | Improves local image contrast |
+| Gaussian Blur | Supports image sharpening |
+| Image Sharpening | Improves text edge clarity |
+| Adaptive Thresholding | Separates text from the background |
 
-Capture an image of the dumbbell label.
+## 6. Weight Input Validation
 
-Preprocess the image to improve readability.
+The extraction function supports pounds, kilograms,
+decimal values, and number-only weight labels.
 
-Recognize text using EasyOCR.
+| Input | Expected Output |
+|-------|-----------------|
+| 5 LB | 5 lb |
+| 10 KG | 10 kg |
+| 12.5 LB | 12.5 lb |
+| 7,5 KG | 7.5 kg |
+| 15 | 15 lb with default lb |
+| -10 LB | Rejected |
+| 0 | Rejected |
+| 2000 LB | Rejected |
+| Empty input | Rejected |
+| None | Rejected |
 
-Extract and validate the weight and unit.
+Supported numerical range: 0.5 to 1500.
 
-Display the detected weight in the application.
+## 7. Error Handling Improvements
 
-Image Preprocessing
+### 7.1 Camera Availability
 
-The scanner uses image resizing, grayscale conversion, contrast enhancement, sharpening, and adaptive thresholding to improve text readability.
+Checks whether a camera is available before accessing
+the camera list.
 
-Weight Validation
+### 7.2 Input Validation
 
-The scanner supports pounds, kilograms, decimal values, and number-only labels with a selected default unit.
+Handles empty inputs, invalid default units, negative
+numbers, and unsupported weight values.
 
-Invalid inputs, negative weights, empty strings, and values outside the supported range are rejected by the weight extraction function.
+### 7.3 OCR Exception Handling
 
-Error Handling
+Uses try-except statements to handle unexpected
+recognition and image-processing errors.
 
-Camera availability checks and OCR exception handling help prevent unexpected application crashes.
+### 7.4 Empty Image Validation
 
-Automated Testing
+Checks whether a captured image is empty before
+performing image processing.
 
-Unit tests cover valid weights, invalid inputs, decimal values, default units, and weight range validation.
+## 8. Automated Testing
 
-Limitations
+Automated tests are implemented in:
 
-OCR accuracy depends on lighting, camera quality, image clarity, and label positioning. Users should verify the detected weight before starting a workout.
+`test_weight_scanner.py`
+
+Run the tests using:
+
+`python -m unittest test_weight_scanner -v`
+
+| Metric | Result |
+|--------|--------|
+| Total Tests | 13 |
+| Passed | 13 |
+| Failed | 0 |
+| Pass Rate | 100% |
+
+These tests verify the weight extraction function.
+
+## 9. Development Contributions
+
+| Commit ID | Improvement |
+|-----------|-------------|
+| 020a2c9 | Camera availability error handling |
+| 85c48da | OCR weight input validation |
+| 2a31778 | OCR exception handling and image validation |
+| bd0b5b9 | Automated weight extraction unit tests |
+| f3af4a4 | Initial OCR technical documentation |
+
+## 10. Known Limitations
+
+- Recognition accuracy depends on lighting.
+- Blurry images may produce incorrect results.
+- Camera quality affects recognition performance.
+- Multiple numbers in an image may cause ambiguity.
+- Users should verify detected weights before workouts.
+- Manual integration testing is still required.
+
+## 11. Future Improvements
+
+- Improve recognition confidence evaluation.
+- Add automated camera and OCR integration tests.
+- Improve recognition under low-light conditions.
+- Evaluate recognition accuracy using sample images.
+
+## 12. Conclusion
+
+The OCR scanner combines image processing, text recognition,
+input validation, and error handling to support automated
+dumbbell weight recognition.
+
+All 13 weight extraction unit tests passed successfully.
+Further integration testing is required to evaluate
+overall scanner reliability and recognition accuracy.
