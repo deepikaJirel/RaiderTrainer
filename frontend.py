@@ -418,33 +418,42 @@ class RaiderTrainerApp(ctk.CTk):
         return [sharpened, adaptive]
 
     def read_weight_from_image(self, image_bgr, default_unit):
-        allowlist = "0123456789.LBKGlbkg "
+        if image_bgr is None or image_bgr.size == 0:
+            return None
 
-        for processed in self.preprocess_for_ocr(image_bgr):
-            results = self.ocr_reader.readtext(
-                processed,
-                allowlist=allowlist,
-                detail=0
-            )
+        allowlist = "0123456789.,-LBKGlbkg "
 
-            for detected_text in results:
-                weight_str = self.extract_weight(
-                    detected_text,
-                    default_unit=default_unit
+        try:
+            for processed in self.preprocess_for_ocr(image_bgr):
+                results = self.ocr_reader.readtext(
+                    processed,
+                    allowlist=allowlist,
+                    detail=0
                 )
-                if weight_str is not None:
-                    return weight_str
 
-            if len(results) > 1:
-                combined_text = " ".join(results)
-                weight_str = self.extract_weight(
-                    combined_text,
-                    default_unit=default_unit
-                )
-                if weight_str is not None:
-                    return weight_str
+                if len(results) > 1:
+                    combined_text = " ".join(results)
+                    weight_str = self.extract_weight(
+                        combined_text,
+                        default_unit=default_unit
+                    )
+                    if weight_str is not None:
+                        return weight_str
+
+                for detected_text in results:
+                    weight_str = self.extract_weight(
+                        detected_text,
+                        default_unit=default_unit
+                    )
+                    if weight_str is not None:
+                        return weight_str
+
+        except Exception as error:
+            print("OCR scanning error:", error)
+            return None
 
         return None
+    
 
     def scanWeight(self):
         if (
