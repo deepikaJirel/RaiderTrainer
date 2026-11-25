@@ -469,12 +469,21 @@ class RaiderTrainerApp(ctk.CTk):
                     text_color=SUCCESS
                 )
 
-        available_cameras = self.detect_available_cameras()
+            available_cameras = self.detect_available_cameras()
+
+        if not available_cameras:
+            self.setup_message.configure(
+                text="No camera detected. Please connect a camera.",
+                text_color=RED
+            )
+            return
+
         if self.selected_camera_index not in available_cameras:
             self.selected_camera_index = available_cameras[0]
+
         camera_options = [f"Camera {idx}" for idx in available_cameras]
 
-        self.scanner_feed = self._open_camera_capture(  # <-- UPDATED
+        self.scanner_feed = self._open_camera_capture(
             self.selected_camera_index
         )
 
