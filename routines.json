@@ -1,0 +1,15 @@
+{
+    "routines": [
+        {
+            "routine_id": "6e4310a3e16b6cec",
+            "username": "daanmaan",
+            "name": "Heavy Curl Day",
+            "exercise": "Bicep Curl",
+            "weight": "45 lb",
+            "reps": 10,
+            "sets": 4,
+            "rest": 30,
+            "created_at": "11/21/2026"
+        }
+    ]
+}

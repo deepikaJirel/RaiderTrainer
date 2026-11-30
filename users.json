@@ -1,0 +1,392 @@
+{
+    "daanmaan": {
+        "password": "a25addd58faa85af35e7b9563a1b571f$72178e323e405702832c6770f5854788e539a0fedd406e627b474dff68e2fc18",
+        "role": "user",
+        "locked": false,
+        "attempts": 0,
+        "must_change_password": false,
+        "weekly_goal": 58,
+        "weekly_goals": {
+            "workouts": 58,
+            "total_reps": 1000,
+            "total_volume": 1000.0,
+            "volume_unit": "lb",
+            "min_form_score": 85,
+            "exercises": {
+                "Bicep Curl": {
+                    "sessions": 10,
+                    "target_weight": 1.0,
+                    "weight_unit": "lb",
+                    "target_volume": 48.0,
+                    "volume_unit": "lb"
+                },
+                "Hammer Curl": {
+                    "sessions": 10,
+                    "target_weight": 1.0,
+                    "weight_unit": "lb",
+                    "target_volume": 1.0,
+                    "volume_unit": "lb"
+                },
+                "Front Raise": {
+                    "sessions": 10,
+                    "target_weight": 1.0,
+                    "weight_unit": "lb",
+                    "target_volume": 1.0,
+                    "volume_unit": "lb"
+                },
+                "Shoulder Press": {
+                    "sessions": 10,
+                    "target_weight": 2.0,
+                    "weight_unit": "lb",
+                    "target_volume": 49.0,
+                    "volume_unit": "lb"
+                },
+                "Lateral Raise": {
+                    "sessions": 10,
+                    "target_weight": 3.0,
+                    "weight_unit": "lb",
+                    "target_volume": 50.0,
+                    "volume_unit": "lb"
+                },
+                "Squat": {
+                    "sessions": 10,
+                    "target_weight": 0.0,
+                    "weight_unit": "lb",
+                    "target_volume": 1.0,
+                    "volume_unit": "lb"
+                }
+            }
+        },
+        "body_profile": {
+            "gender": "Neutral",
+            "height_cm": 152.4,
+            "weight_kg": 72.6,
+            "unit_system": "imperial"
+        }
+    },
+    "adminmin": {
+        "password": "0ae586c17a8b3a770f4456c23e42a1f6$00751917500af620df29bea1f81e96cd10081f258e483fa6f80fe1002ded2122",
+        "role": "admin",
+        "locked": false,
+        "attempts": 0,
+        "must_change_password": false,
+        "weekly_goal": 3,
+        "weekly_goals": {
+            "workouts": 3,
+            "total_reps": 0,
+            "total_volume": 0.0,
+            "volume_unit": "lb",
+            "min_form_score": 0,
+            "exercises": {
+                "Bicep Curl": {
+                    "sessions": 0,
+                    "target_weight": 0.0,
+                    "weight_unit": "lb",
+                    "target_volume": 0.0,
+                    "volume_unit": "lb"
+                },
+                "Hammer Curl": {
+                    "sessions": 0,
+                    "target_weight": 0.0,
+                    "weight_unit": "lb",
+                    "target_volume": 0.0,
+                    "volume_unit": "lb"
+                },
+                "Front Raise": {
+                    "sessions": 0,
+                    "target_weight": 0.0,
+                    "weight_unit": "lb",
+                    "target_volume": 0.0,
+                    "volume_unit": "lb"
+                },
+                "Shoulder Press": {
+                    "sessions": 0,
+                    "target_weight": 0.0,
+                    "weight_unit": "lb",
+                    "target_volume": 0.0,
+                    "volume_unit": "lb"
+                },
+                "Lateral Raise": {
+                    "sessions": 0,
+                    "target_weight": 0.0,
+                    "weight_unit": "lb",
+                    "target_volume": 0.0,
+                    "volume_unit": "lb"
+                },
+                "Squat": {
+                    "sessions": 0,
+                    "target_weight": 0.0,
+                    "weight_unit": "lb",
+                    "target_volume": 0.0,
+                    "volume_unit": "lb"
+                }
+            }
+        },
+        "body_profile": {
+            "gender": "Male",
+            "height_cm": 175.0,
+            "weight_kg": 75.0,
+            "unit_system": "imperial"
+        }
+    },
+    "alternte": {
+        "password": "58440fe46098988a6d373bb57aa351c7$437da1eb491c1aa2b7bc9114ef2f0116ca0f1ed00946857988f1d280eb1b1a38",
+        "role": "user",
+        "locked": false,
+        "attempts": 0,
+        "must_change_password": false,
+        "weekly_goal": 3,
+        "weekly_goals": {
+            "workouts": 3,
+            "total_reps": 0,
+            "total_volume": 0.0,
+            "volume_unit": "lb",
+            "min_form_score": 0,
+            "exercises": {
+                "Bicep Curl": {
+                    "sessions": 0,
+                    "target_weight": 0.0,
+                    "weight_unit": "lb",
+                    "target_volume": 0.0,
+                    "volume_unit": "lb"
+                },
+                "Hammer Curl": {
+                    "sessions": 0,
+                    "target_weight": 0.0,
+                    "weight_unit": "lb",
+                    "target_volume": 0.0,
+                    "volume_unit": "lb"
+                },
+                "Front Raise": {
+                    "sessions": 0,
+                    "target_weight": 0.0,
+                    "weight_unit": "lb",
+                    "target_volume": 0.0,
+                    "volume_unit": "lb"
+                },
+                "Shoulder Press": {
+                    "sessions": 0,
+                    "target_weight": 0.0,
+                    "weight_unit": "lb",
+                    "target_volume": 0.0,
+                    "volume_unit": "lb"
+                },
+                "Lateral Raise": {
+                    "sessions": 0,
+                    "target_weight": 0.0,
+                    "weight_unit": "lb",
+                    "target_volume": 0.0,
+                    "volume_unit": "lb"
+                },
+                "Squat": {
+                    "sessions": 0,
+                    "target_weight": 0.0,
+                    "weight_unit": "lb",
+                    "target_volume": 0.0,
+                    "volume_unit": "lb"
+                }
+            }
+        },
+        "body_profile": {
+            "gender": "Male",
+            "height_cm": 175.0,
+            "weight_kg": 75.0,
+            "unit_system": "imperial"
+        }
+    },
+    "hashteso": {
+        "password": "e8fc9ab3aefa5f16f329cc170564b7cc$4a9ce5022a880300c3010cde8e686a42153c183bb76159bf732054c2c77db5c7",
+        "role": "user",
+        "locked": false,
+        "attempts": 0,
+        "must_change_password": false,
+        "weekly_goal": 3,
+        "weekly_goals": {
+            "workouts": 3,
+            "total_reps": 0,
+            "total_volume": 0.0,
+            "volume_unit": "lb",
+            "min_form_score": 0,
+            "exercises": {
+                "Bicep Curl": {
+                    "sessions": 0,
+                    "target_weight": 0.0,
+                    "weight_unit": "lb",
+                    "target_volume": 0.0,
+                    "volume_unit": "lb"
+                },
+                "Hammer Curl": {
+                    "sessions": 0,
+                    "target_weight": 0.0,
+                    "weight_unit": "lb",
+                    "target_volume": 0.0,
+                    "volume_unit": "lb"
+                },
+                "Front Raise": {
+                    "sessions": 0,
+                    "target_weight": 0.0,
+                    "weight_unit": "lb",
+                    "target_volume": 0.0,
+                    "volume_unit": "lb"
+                },
+                "Shoulder Press": {
+                    "sessions": 0,
+                    "target_weight": 0.0,
+                    "weight_unit": "lb",
+                    "target_volume": 0.0,
+                    "volume_unit": "lb"
+                },
+                "Lateral Raise": {
+                    "sessions": 0,
+                    "target_weight": 0.0,
+                    "weight_unit": "lb",
+                    "target_volume": 0.0,
+                    "volume_unit": "lb"
+                },
+                "Squat": {
+                    "sessions": 0,
+                    "target_weight": 0.0,
+                    "weight_unit": "lb",
+                    "target_volume": 0.0,
+                    "volume_unit": "lb"
+                }
+            }
+        },
+        "body_profile": {
+            "gender": "Male",
+            "height_cm": 175.0,
+            "weight_kg": 75.0,
+            "unit_system": "imperial"
+        }
+    },
+    "hashtest": {
+        "password": "c4f3dcf43580787f45452bc692da39c4$a8f3403f509584c1b50588a60cc9207ed0c2c8a6f4a3aa958f38a48791256961",
+        "role": "user",
+        "locked": false,
+        "attempts": 0,
+        "must_change_password": false,
+        "weekly_goal": 3,
+        "weekly_goals": {
+            "workouts": 3,
+            "total_reps": 0,
+            "total_volume": 0.0,
+            "volume_unit": "lb",
+            "min_form_score": 0,
+            "exercises": {
+                "Bicep Curl": {
+                    "sessions": 0,
+                    "target_weight": 0.0,
+                    "weight_unit": "lb",
+                    "target_volume": 0.0,
+                    "volume_unit": "lb"
+                },
+                "Hammer Curl": {
+                    "sessions": 0,
+                    "target_weight": 0.0,
+                    "weight_unit": "lb",
+                    "target_volume": 0.0,
+                    "volume_unit": "lb"
+                },
+                "Front Raise": {
+                    "sessions": 0,
+                    "target_weight": 0.0,
+                    "weight_unit": "lb",
+                    "target_volume": 0.0,
+                    "volume_unit": "lb"
+                },
+                "Shoulder Press": {
+                    "sessions": 0,
+                    "target_weight": 0.0,
+                    "weight_unit": "lb",
+                    "target_volume": 0.0,
+                    "volume_unit": "lb"
+                },
+                "Lateral Raise": {
+                    "sessions": 0,
+                    "target_weight": 0.0,
+                    "weight_unit": "lb",
+                    "target_volume": 0.0,
+                    "volume_unit": "lb"
+                },
+                "Squat": {
+                    "sessions": 0,
+                    "target_weight": 0.0,
+                    "weight_unit": "lb",
+                    "target_volume": 0.0,
+                    "volume_unit": "lb"
+                }
+            }
+        },
+        "body_profile": {
+            "gender": "Male",
+            "height_cm": 175.0,
+            "weight_kg": 75.0,
+            "unit_system": "imperial"
+        }
+    },
+    "testuser": {
+        "password": "3e351ff5a0ead8c53f5c8a14aafa6197$467c503cfb5993b995334c0e3dfdfb799d34eb3f99b19eb6631f9266f74058b5",
+        "role": "user",
+        "locked": false,
+        "attempts": 0,
+        "must_change_password": false,
+        "weekly_goal": 3,
+        "weekly_goals": {
+            "workouts": 3,
+            "total_reps": 0,
+            "total_volume": 0.0,
+            "volume_unit": "lb",
+            "min_form_score": 0,
+            "exercises": {
+                "Bicep Curl": {
+                    "sessions": 0,
+                    "target_weight": 0.0,
+                    "weight_unit": "lb",
+                    "target_volume": 0.0,
+                    "volume_unit": "lb"
+                },
+                "Hammer Curl": {
+                    "sessions": 0,
+                    "target_weight": 0.0,
+                    "weight_unit": "lb",
+                    "target_volume": 0.0,
+                    "volume_unit": "lb"
+                },
+                "Front Raise": {
+                    "sessions": 0,
+                    "target_weight": 0.0,
+                    "weight_unit": "lb",
+                    "target_volume": 0.0,
+                    "volume_unit": "lb"
+                },
+                "Shoulder Press": {
+                    "sessions": 0,
+                    "target_weight": 0.0,
+                    "weight_unit": "lb",
+                    "target_volume": 0.0,
+                    "volume_unit": "lb"
+                },
+                "Lateral Raise": {
+                    "sessions": 0,
+                    "target_weight": 0.0,
+                    "weight_unit": "lb",
+                    "target_volume": 0.0,
+                    "volume_unit": "lb"
+                },
+                "Squat": {
+                    "sessions": 0,
+                    "target_weight": 0.0,
+                    "weight_unit": "lb",
+                    "target_volume": 0.0,
+                    "volume_unit": "lb"
+                }
+            }
+        },
+        "body_profile": {
+            "gender": "Male",
+            "height_cm": 175.0,
+            "weight_kg": 75.0,
+            "unit_system": "imperial"
+        }
+    }
+}

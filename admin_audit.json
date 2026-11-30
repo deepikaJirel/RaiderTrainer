@@ -1,0 +1,32 @@
+{
+    "audit_log": [
+        {
+            "timestamp": "2026-11-21 05:33:00",
+            "admin": "adminmin",
+            "action": "CREATE_ACCOUNT",
+            "target": "testuser",
+            "details": "Role: user, force_reset: False"
+        },
+        {
+            "timestamp": "2026-11-21 05:33:42",
+            "admin": "adminmin",
+            "action": "BACKUP_EXPORT",
+            "target": "system",
+            "details": "raidertrainer_backup_20261121_053316.json"
+        },
+        {
+            "timestamp": "2026-11-21 05:34:22",
+            "admin": "adminmin",
+            "action": "DELETE_ACCOUNT",
+            "target": "alternte",
+            "details": "Account deleted by admin"
+        },
+        {
+            "timestamp": "2026-11-21 05:41:28",
+            "admin": "adminmin",
+            "action": "BACKUP_RESTORE",
+            "target": "system",
+            "details": "Restored 6 user(s) from raidertrainer_backup_20261121_053316.json"
+        }
+    ]
+}
